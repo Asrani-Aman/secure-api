@@ -69,39 +69,32 @@ fn validate(input: &str) -> Result<(), IdError> {
     Ok(())
 }
 
-/// Identifies a merchant account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MerchantId(String);
+/// Defines an identifier type: a `String` that can only be created through
+/// validation. Every identifier type is defined with this macro, so none can
+/// skip the validation.
+macro_rules! id_type {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct $name(String);
 
-impl MerchantId {
-    /// Validates `input` and wraps it as a merchant ID.
-    pub fn parse(input: &str) -> Result<Self, IdError> {
-        validate(input)?;
-        Ok(Self(input.to_owned()))
-    }
+        impl $name {
+            /// Validates `input` and wraps it as this identifier type.
+            pub fn parse(input: &str) -> Result<Self, IdError> {
+                validate(input)?;
+                Ok(Self(input.to_owned()))
+            }
 
-    /// Returns the identifier as text.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+            /// Returns the identifier as text.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+    };
 }
 
-/// Identifies a payment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PaymentId(String);
-
-impl PaymentId {
-    /// Validates `input` and wraps it as a payment ID.
-    pub fn parse(input: &str) -> Result<Self, IdError> {
-        validate(input)?;
-        Ok(Self(input.to_owned()))
-    }
-
-    /// Returns the identifier as text.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
+id_type!(MerchantId, "Identifies a merchant account.");
+id_type!(PaymentId, "Identifies a payment.");
 
 #[cfg(test)]
 mod tests {

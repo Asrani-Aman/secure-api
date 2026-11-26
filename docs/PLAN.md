@@ -85,6 +85,12 @@ difference: Hyperswitch trims surrounding whitespace before validating
 (`crates/common_utils/src/id_type.rs:163`); we reject it. Every value we
 accept is accepted unchanged by Hyperswitch.
 
+**ID types are defined by one macro.** `id_type!` in `src/ids.rs` generates
+each identifier type, so no type can skip validation. Chosen over hand-written
+copies because Hyperswitch's authentication code alone uses six ID types
+(`MerchantId`, `ProfileId`, `OrganizationId`, `TenantId`, `PaymentId`,
+`ApiKeyId`). The macro is private to the crate.
+
 ## Evidence from Hyperswitch
 
 Commit `e79dd4c3` (2026-11-26), v1 feature path. Paths are relative to the
