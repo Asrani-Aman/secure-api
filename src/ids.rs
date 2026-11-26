@@ -95,6 +95,10 @@ macro_rules! id_type {
 
 id_type!(MerchantId, "Identifies a merchant account.");
 id_type!(PaymentId, "Identifies a payment.");
+id_type!(
+    ProfileId,
+    "Identifies a business profile inside a merchant account."
+);
 
 #[cfg(test)]
 mod tests {
