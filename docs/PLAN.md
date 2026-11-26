@@ -51,7 +51,8 @@ policies for sign-in, callbacks, and public routes.
 | 1 | Create the crate; forbid `unsafe` in lib, tests, examples | Done |
 | 2 | Research how Hyperswitch authenticates `GET /payments/{payment_id}` | Done |
 | 3 | Upgrade toolchain; add this plan; declare minimum Rust version; first commit | Done |
-| 4 | `MerchantId` and `PaymentId` as distinct validated types | Next |
+| 4 | `MerchantId` and `PaymentId` as distinct validated types | Done |
+| 5 | To be chosen: the unverified API key and verified caller types | Next |
 
 ## Decisions
 
@@ -75,6 +76,14 @@ are added only when a real target needs them.
 and profile that returns "not found" outside the scope, as Hyperswitch does.
 The framework's job is to make the lookup impossible without a verified
 merchant ID.
+
+**ID validation.** `MerchantId` and `PaymentId` accept 1 to 64 bytes of ASCII
+letters, digits, `_`, and `-`. This matches Hyperswitch, where both are
+`LengthId<64, 1>` (`crates/common_utils/src/macros.rs:161`,
+`crates/common_utils/src/consts.rs:109` and `:118`). One deliberate
+difference: Hyperswitch trims surrounding whitespace before validating
+(`crates/common_utils/src/id_type.rs:163`); we reject it. Every value we
+accept is accepted unchanged by Hyperswitch.
 
 ## Evidence from Hyperswitch
 
@@ -109,7 +118,6 @@ Hyperswitch repository.
 
 ## Open questions
 
-- Exact length limits Hyperswitch applies to `PaymentId` and `MerchantId`.
 - The SQL behind the scoped payment lookup.
 - What `server_wrap` does between authentication and the handler closure.
 - The JWT, publishable-key, SDK, and internal branches beyond which
@@ -117,3 +125,6 @@ Hyperswitch repository.
 - The v2 code path for this route.
 - Whether the full `router` crate builds on this machine (only `common_enums`
   has been checked).
+- Hyperswitch has `new_unchecked` constructors that skip ID validation
+  (for example `PaymentId::get_irrelevant_id`). Whether any such value can
+  reach our adapter is not yet checked.
