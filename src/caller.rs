@@ -1,101 +1,141 @@
 //! The identity of a caller whose credential has been verified.
 //!
+//! Each application defines its own identity type, because applications
+//! disagree about what a caller is: a merchant, a user, a service. This crate
+//! wraps that identity in [`VerifiedCaller`] once verification succeeds.
+//!
 //! Code outside this crate can read a [`VerifiedCaller`] but cannot create
 //! one. This compiles:
 //!
 //! ```
 //! use secure_api::caller::VerifiedCaller;
-//! use secure_api::ids::MerchantId;
 //!
-//! fn merchant_of(caller: &VerifiedCaller) -> &MerchantId {
-//!     caller.merchant_id()
+//! struct Merchant {
+//!     name: String,
+//! }
+//!
+//! fn merchant_name(caller: &VerifiedCaller<Merchant>) -> &str {
+//!     &caller.identity().name
 //! }
 //! ```
 //!
 //! Calling the constructor from outside does not:
 //!
 //! ```compile_fail
-//! use secure_api::caller::{ProfileScope, VerifiedCaller};
-//! use secure_api::ids::MerchantId;
+//! use secure_api::caller::VerifiedCaller;
 //!
-//! let merchant_id = MerchantId::parse("merchant_a").unwrap();
-//! let forged = VerifiedCaller::new(merchant_id, ProfileScope::AllProfiles);
+//! struct Merchant {
+//!     name: String,
+//! }
+//!
+//! let identity = Merchant { name: "merchant_a".to_owned() };
+//! let forged = VerifiedCaller::new(identity);
 //! ```
 //!
-//! Neither does filling in the fields directly:
+//! Neither does filling in the field directly:
 //!
 //! ```compile_fail
-//! use secure_api::caller::{ProfileScope, VerifiedCaller};
-//! use secure_api::ids::MerchantId;
+//! use secure_api::caller::VerifiedCaller;
 //!
-//! let merchant_id = MerchantId::parse("merchant_a").unwrap();
-//! let profile_scope = ProfileScope::AllProfiles;
-//! let forged = VerifiedCaller { merchant_id, profile_scope };
+//! struct Merchant {
+//!     name: String,
+//! }
+//!
+//! let identity = Merchant { name: "merchant_a".to_owned() };
+//! let forged = VerifiedCaller { identity };
 //! ```
-
-use crate::ids::{MerchantId, ProfileId};
-
-/// Which of a merchant's profiles a caller may act on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProfileScope {
-    /// Every profile of the merchant.
-    AllProfiles,
-    /// Only the named profile.
-    Only(ProfileId),
-}
 
 /// A caller whose credential this crate has verified.
 ///
-/// Holding this value proves that verification succeeded, that the credential
-/// belongs to the merchant returned by [`Self::merchant_id`], and that the
-/// caller is limited to the profiles returned by [`Self::profile_scope`].
+/// `I` is the application's identity type. Holding a `VerifiedCaller<I>`
+/// proves that verification succeeded and that the credential belongs to the
+/// identity returned by [`Self::identity`].
 #[derive(Debug)]
-pub struct VerifiedCaller {
-    merchant_id: MerchantId,
-    profile_scope: ProfileScope,
+pub struct VerifiedCaller<I> {
+    identity: I,
 }
 
-impl VerifiedCaller {
+impl<I> VerifiedCaller<I> {
     /// Records a successful verification. Only this crate's verification code
     /// may call this.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "called once API-key verification is added")
     )]
-    pub(crate) fn new(merchant_id: MerchantId, profile_scope: ProfileScope) -> Self {
-        Self {
-            merchant_id,
-            profile_scope,
-        }
+    pub(crate) fn new(identity: I) -> Self {
+        Self { identity }
     }
 
-    /// The merchant the verified credential belongs to.
-    pub fn merchant_id(&self) -> &MerchantId {
-        &self.merchant_id
-    }
-
-    /// The profiles of that merchant the caller may act on.
-    pub fn profile_scope(&self) -> &ProfileScope {
-        &self.profile_scope
+    /// The identity the verified credential belongs to.
+    pub fn identity(&self) -> &I {
+        &self.identity
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::{MerchantId, ProfileId};
+
+    /// What a payments application might use: a merchant, limited to some of
+    /// its profiles.
+    #[derive(Debug, PartialEq)]
+    struct MerchantCaller {
+        merchant_id: MerchantId,
+        profile_scope: ProfileScope,
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum ProfileScope {
+        AllProfiles,
+        Only(ProfileId),
+    }
+
+    /// What a different application might use: a signed-in user.
+    #[derive(Debug, PartialEq)]
+    struct UserCaller {
+        user_name: String,
+        is_admin: bool,
+    }
 
     #[test]
-    fn reports_the_merchant_and_scope_it_was_created_with() {
+    fn holds_a_merchant_shaped_identity() {
         let merchant_id = MerchantId::parse("merchant_a").unwrap();
         let profile_id = ProfileId::parse("pro_1").unwrap();
 
-        let merchant_wide = VerifiedCaller::new(merchant_id.clone(), ProfileScope::AllProfiles);
-        assert_eq!(merchant_wide.merchant_id(), &merchant_id);
-        assert_eq!(merchant_wide.profile_scope(), &ProfileScope::AllProfiles);
+        let merchant_wide = VerifiedCaller::new(MerchantCaller {
+            merchant_id: merchant_id.clone(),
+            profile_scope: ProfileScope::AllProfiles,
+        });
+        assert_eq!(merchant_wide.identity().merchant_id, merchant_id);
+        assert_eq!(
+            merchant_wide.identity().profile_scope,
+            ProfileScope::AllProfiles
+        );
 
-        let one_profile =
-            VerifiedCaller::new(merchant_id.clone(), ProfileScope::Only(profile_id.clone()));
-        assert_eq!(one_profile.merchant_id(), &merchant_id);
-        assert_eq!(one_profile.profile_scope(), &ProfileScope::Only(profile_id));
+        let one_profile = VerifiedCaller::new(MerchantCaller {
+            merchant_id: merchant_id.clone(),
+            profile_scope: ProfileScope::Only(profile_id.clone()),
+        });
+        assert_eq!(
+            one_profile.identity().profile_scope,
+            ProfileScope::Only(profile_id)
+        );
+    }
+
+    #[test]
+    fn holds_a_user_shaped_identity() {
+        let caller = VerifiedCaller::new(UserCaller {
+            user_name: "asha".to_owned(),
+            is_admin: false,
+        });
+
+        assert_eq!(
+            caller.identity(),
+            &UserCaller {
+                user_name: "asha".to_owned(),
+                is_admin: false,
+            }
+        );
     }
 }
