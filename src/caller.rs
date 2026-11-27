@@ -58,10 +58,6 @@ pub struct VerifiedCaller<I> {
 impl<I> VerifiedCaller<I> {
     /// Records a successful verification. Only this crate's verification code
     /// may call this.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called once API-key verification is added")
-    )]
     pub(crate) fn new(identity: I) -> Self {
         Self { identity }
     }
