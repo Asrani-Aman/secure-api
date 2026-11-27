@@ -1,5 +1,7 @@
 //! The API key a request presents, before anything has checked it.
 
+pub mod store;
+
 use std::fmt;
 
 /// Longest API key accepted, in bytes.
