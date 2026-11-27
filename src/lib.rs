@@ -5,6 +5,7 @@ pub mod api_key;
 pub mod caller;
 pub mod ids;
 pub mod resource;
+pub mod route;
 
 #[cfg(test)]
 mod test_support;
