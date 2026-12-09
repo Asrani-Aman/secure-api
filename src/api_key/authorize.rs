@@ -7,7 +7,7 @@ use super::{
     UnverifiedApiKey,
 };
 use crate::action::{authorize_action, AuthorizedCaller, CallerPermissions};
-use crate::route::ProtectedRoute;
+use crate::route::AuthorizedRoute;
 
 /// Why a request was stopped before its handler.
 ///
@@ -58,7 +58,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 ///     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter,
 ///     ApiKeyRecord, ApiKeyRequestError, ApiKeyStore, UnverifiedApiKey,
 /// };
-/// use secure_api::route::{Method, ProtectedRoute};
+/// use secure_api::route::{AuthorizedRoute, Method};
 ///
 /// #[derive(Clone)]
 /// enum Action {
@@ -146,8 +146,8 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// }
 ///
 /// // The route's type says which profile it accepts: `SecretKeys`.
-/// fn read_payment_route() -> ProtectedRoute<SecretKeys, Action> {
-///     ProtectedRoute::new(
+/// fn read_payment_route() -> AuthorizedRoute<SecretKeys, Action> {
+///     AuthorizedRoute::new(
 ///         Method::Get,
 ///         "/payments/{payment_id}",
 ///         Action::ReadPayment,
@@ -176,7 +176,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// #     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter,
 /// #     ApiKeyRecord, ApiKeyRequestError, ApiKeyStore, UnverifiedApiKey,
 /// # };
-/// # use secure_api::route::{Method, ProtectedRoute};
+/// # use secure_api::route::{AuthorizedRoute, Method};
 /// # #[derive(Clone)]
 /// # enum Action {
 /// #     ReadPayment,
@@ -239,8 +239,8 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// #         &self.table
 /// #     }
 /// # }
-/// # fn read_payment_route() -> ProtectedRoute<SecretKeys, Action> {
-/// #     ProtectedRoute::new(
+/// # fn read_payment_route() -> AuthorizedRoute<SecretKeys, Action> {
+/// #     AuthorizedRoute::new(
 /// #         Method::Get,
 /// #         "/payments/{payment_id}",
 /// #         Action::ReadPayment,
@@ -255,8 +255,8 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// }
 /// ```
 ///
-/// A [`PublicRoute`](crate::route::PublicRoute) is a different type from a
-/// [`ProtectedRoute`], so it cannot be sent through this check:
+/// A [`PublicRoute`](crate::route::PublicRoute) is a different type from an
+/// [`AuthorizedRoute`], so it cannot be sent through this check:
 ///
 /// ```compile_fail
 /// # use secure_api::action::{AuthorizedCaller, CallerPermissions};
@@ -264,7 +264,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// #     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter,
 /// #     ApiKeyRecord, ApiKeyRequestError, ApiKeyStore, UnverifiedApiKey,
 /// # };
-/// # use secure_api::route::{Method, ProtectedRoute};
+/// # use secure_api::route::{AuthorizedRoute, Method};
 /// # #[derive(Clone)]
 /// # enum Action {
 /// #     ReadPayment,
@@ -327,8 +327,8 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// #         &self.table
 /// #     }
 /// # }
-/// # fn read_payment_route() -> ProtectedRoute<SecretKeys, Action> {
-/// #     ProtectedRoute::new(
+/// # fn read_payment_route() -> AuthorizedRoute<SecretKeys, Action> {
+/// #     AuthorizedRoute::new(
 /// #         Method::Get,
 /// #         "/payments/{payment_id}",
 /// #         Action::ReadPayment,
@@ -347,7 +347,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// }
 /// ```
 pub async fn authorize_api_key_request<P, A>(
-    route: &ProtectedRoute<P, A>,
+    route: &AuthorizedRoute<P, A>,
     profile: &P,
     presented_key: Option<&str>,
 ) -> Result<AuthorizedCaller<P::Identity, A>, ApiKeyRequestError<<P::Store as ApiKeyStore>::Error>>
@@ -450,8 +450,8 @@ mod tests {
         }
     }
 
-    fn read_route() -> ProtectedRoute<MerchantKeys, Action> {
-        ProtectedRoute::new(
+    fn read_route() -> AuthorizedRoute<MerchantKeys, Action> {
+        AuthorizedRoute::new(
             Method::Get,
             "/payments/{payment_id}",
             Action::ReadPayment,
@@ -459,8 +459,8 @@ mod tests {
         )
     }
 
-    fn refund_route() -> ProtectedRoute<MerchantKeys, Action> {
-        ProtectedRoute::new(
+    fn refund_route() -> AuthorizedRoute<MerchantKeys, Action> {
+        AuthorizedRoute::new(
             Method::Post,
             "/payments/{payment_id}/refund",
             Action::RefundPayment,
@@ -469,7 +469,7 @@ mod tests {
     }
 
     fn check(
-        route: &ProtectedRoute<MerchantKeys, Action>,
+        route: &AuthorizedRoute<MerchantKeys, Action>,
         presented_key: Option<&str>,
     ) -> Result<AuthorizedCaller<ReadOnlyMerchant, Action>, ApiKeyRequestError<String>> {
         let merchants = MerchantKeys {

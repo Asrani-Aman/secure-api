@@ -2,7 +2,7 @@
 //!
 //! There are three kinds of route, and each has its own type:
 //!
-//! - A [`ProtectedRoute`] requires a credential and a permission. Its type
+//! - An [`AuthorizedRoute`] requires a credential and a permission. Its type
 //!   names the profile, which is the kind of caller it accepts, and its value
 //!   names the action and the kind of resource. The check that gives an
 //!   [`AuthorizedCaller`](crate::action::AuthorizedCaller) accepts only this
@@ -18,7 +18,7 @@
 //!
 //! ```
 //! use secure_api::route::{
-//!     AuthenticatedRoute, Method, ProtectedRoute, PublicRoute, PublicRouteKind,
+//!     AuthenticatedRoute, AuthorizedRoute, Method, PublicRoute, PublicRouteKind,
 //! };
 //!
 //! enum Action {
@@ -29,7 +29,7 @@
 //! // is shown at `secure_api::api_key::authorize_api_key_request`.
 //! struct MerchantKeys;
 //!
-//! let read_payment: ProtectedRoute<MerchantKeys, Action> = ProtectedRoute::new(
+//! let read_payment: AuthorizedRoute<MerchantKeys, Action> = AuthorizedRoute::new(
 //!     Method::Get,
 //!     "/payments/{payment_id}",
 //!     Action::ReadPayment,
@@ -49,12 +49,12 @@
 //! ```compile_fail
 //! use std::marker::PhantomData;
 //!
-//! use secure_api::route::{Method, ProtectedRoute};
+//! use secure_api::route::{AuthorizedRoute, Method};
 //!
 //! struct Action;
 //! struct MerchantKeys;
 //!
-//! let route: ProtectedRoute<MerchantKeys, Action> = ProtectedRoute {
+//! let route: AuthorizedRoute<MerchantKeys, Action> = AuthorizedRoute {
 //!     method: Method::Get,
 //!     path: "/payments/{payment_id}",
 //!     action: Action,
@@ -93,7 +93,7 @@ pub enum Method {
     Delete,
 }
 
-/// A route that requires a credential, and its security policy.
+/// A route that requires a credential and a permission, and its security policy.
 ///
 /// `P` is the profile: the application's type for one kind of caller, such
 /// as its merchants. It says which credential the route accepts and whose
@@ -103,7 +103,7 @@ pub enum Method {
 /// declared once, when the service starts, while the value that owns the
 /// storage may be built later, even per request. The value is passed to the
 /// check, which accepts only the profile type the route names.
-pub struct ProtectedRoute<P, A> {
+pub struct AuthorizedRoute<P, A> {
     method: Method,
     path: &'static str,
     action: A,
@@ -111,7 +111,7 @@ pub struct ProtectedRoute<P, A> {
     profile: PhantomData<fn() -> P>,
 }
 
-impl<P, A> ProtectedRoute<P, A> {
+impl<P, A> AuthorizedRoute<P, A> {
     /// Describes a route that requires a credential.
     ///
     /// The caller must present the credential of profile `P`, be permitted
@@ -119,7 +119,7 @@ impl<P, A> ProtectedRoute<P, A> {
     /// its own scope.
     ///
     /// No argument mentions `P`, so write it in the route's type, as in
-    /// `let route: ProtectedRoute<MerchantKeys, Action> = ProtectedRoute::new(..)`.
+    /// `let route: AuthorizedRoute<MerchantKeys, Action> = AuthorizedRoute::new(..)`.
     pub fn new(method: Method, path: &'static str, action: A, resource: &'static str) -> Self {
         Self {
             method,
@@ -153,7 +153,7 @@ impl<P, A> ProtectedRoute<P, A> {
 
 /// A route that requires a credential and nothing more.
 ///
-/// `P` is the profile, as in [`ProtectedRoute`]. The route declares no
+/// `P` is the profile, as in [`AuthorizedRoute`]. The route declares no
 /// action and no resource, so no permission is checked for it: every caller
 /// of kind `P` with a valid credential may call it. Use it where that is the
 /// whole rule, such as a route that returns the caller's own account.
@@ -253,8 +253,8 @@ mod tests {
     struct MerchantKeys;
 
     #[test]
-    fn a_protected_route_records_its_whole_policy() {
-        let route: ProtectedRoute<MerchantKeys, Action> = ProtectedRoute::new(
+    fn an_authorized_route_records_its_whole_policy() {
+        let route: AuthorizedRoute<MerchantKeys, Action> = AuthorizedRoute::new(
             Method::Get,
             "/payments/{payment_id}",
             Action::ReadPayment,
