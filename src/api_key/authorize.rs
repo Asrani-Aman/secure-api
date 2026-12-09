@@ -3,7 +3,7 @@
 use std::fmt;
 
 use super::{
-    verify_api_key, ApiKeyError, ApiKeyFingerprinter, ApiKeyStore, ApiKeyVerificationError,
+    verify_api_key, ApiKeyAuthProfile, ApiKeyError, ApiKeyStore, ApiKeyVerificationError,
     UnverifiedApiKey,
 };
 use crate::action::{authorize_action, AuthorizedCaller, CallerPermissions};
@@ -47,22 +47,21 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 
 /// Runs `route`'s policy for a request that presents an API key.
 ///
-/// `presented_key` is the raw text the request sent, or `None` if it sent no
-/// key. The key is shape-checked and verified, and the resulting caller is
-/// checked against the action the route declares. The returned
-/// [`AuthorizedCaller`] is what a handler for this route should require as
-/// an argument.
-pub async fn authorize_api_key_request<A, F, S>(
+/// `profile` says which kind of caller the route expects, and supplies the
+/// fingerprinter and the storage for that kind. `presented_key` is the raw
+/// text the request sent, or `None` if it sent no key. The key is
+/// shape-checked and verified, and the resulting caller is checked against
+/// the action the route declares. The returned [`AuthorizedCaller`] is what
+/// a handler for this route should require as an argument.
+pub async fn authorize_api_key_request<P, A>(
     route: &Route<A>,
+    profile: &P,
     presented_key: Option<&str>,
-    fingerprinter: &F,
-    store: &S,
-) -> Result<AuthorizedCaller<S::Identity, A>, ApiKeyRequestError<S::Error>>
+) -> Result<AuthorizedCaller<P::Identity, A>, ApiKeyRequestError<<P::Store as ApiKeyStore>::Error>>
 where
+    P: ApiKeyAuthProfile,
+    P::Identity: CallerPermissions<Action = A>,
     A: Clone,
-    F: ApiKeyFingerprinter,
-    S: ApiKeyStore,
-    S::Identity: CallerPermissions<Action = A>,
 {
     let RoutePolicy::Protected {
         credentials,
@@ -79,7 +78,7 @@ where
     let presented_key = presented_key.ok_or(ApiKeyRequestError::MissingKey)?;
     let key = UnverifiedApiKey::parse(presented_key).map_err(ApiKeyRequestError::MalformedKey)?;
 
-    let caller = verify_api_key(&key, fingerprinter, store)
+    let caller = verify_api_key(&key, profile.fingerprinter(), profile.store())
         .await
         .map_err(ApiKeyRequestError::Verification)?;
 
@@ -89,7 +88,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api_key::{ApiKeyFingerprint, ApiKeyRecord, Expiry};
+    use crate::api_key::{ApiKeyFingerprint, ApiKeyFingerprinter, ApiKeyRecord, Expiry};
     use crate::route::Method;
     use crate::test_support::run_ready;
 
@@ -147,6 +146,29 @@ mod tests {
         }
     }
 
+    /// The profile for merchants: how their keys are hashed and stored.
+    struct MerchantKeys {
+        fingerprinter: ReversingFingerprinter,
+        keys: OneKeyStore,
+    }
+
+    impl ApiKeyAuthProfile for MerchantKeys {
+        type Identity = ReadOnlyMerchant;
+        type Fingerprinter = ReversingFingerprinter;
+        type Store = OneKeyStore;
+
+        const NAME: &'static str = "merchant";
+        const HEADER: &'static str = "api-key";
+
+        fn fingerprinter(&self) -> &ReversingFingerprinter {
+            &self.fingerprinter
+        }
+
+        fn store(&self) -> &OneKeyStore {
+            &self.keys
+        }
+    }
+
     fn read_route() -> Route<Action> {
         Route::protected(
             Method::Get,
@@ -171,12 +193,12 @@ mod tests {
         route: &Route<Action>,
         presented_key: Option<&str>,
     ) -> Result<AuthorizedCaller<ReadOnlyMerchant, Action>, ApiKeyRequestError<String>> {
-        run_ready(authorize_api_key_request(
-            route,
-            presented_key,
-            &ReversingFingerprinter,
-            &OneKeyStore,
-        ))
+        let merchants = MerchantKeys {
+            fingerprinter: ReversingFingerprinter,
+            keys: OneKeyStore,
+        };
+
+        run_ready(authorize_api_key_request(route, &merchants, presented_key))
     }
 
     #[test]
