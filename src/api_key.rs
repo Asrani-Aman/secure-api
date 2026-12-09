@@ -20,7 +20,7 @@ mod store;
 mod verify;
 
 pub use authenticate::{authenticate_api_key_request, ApiKeyAuthenticationError};
-pub use authorize::{authorize_api_key_request, ApiKeyRequestError};
+pub use authorize::{authorize_api_key_request, ApiKeyAuthorizationError};
 #[cfg(feature = "blake3")]
 pub use blake3_fingerprint::Blake3Fingerprinter;
 pub use fingerprint::{ApiKeyFingerprint, ApiKeyFingerprinter};

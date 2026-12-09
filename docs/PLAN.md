@@ -31,7 +31,7 @@ What an adopting service gets:
   rest.
 - Every route is authenticated by default. A route is public only when it
   says so. A route with neither declaration does not compile.
-- A protected route declares who can call it, what proof it requires, what
+- An authorized route declares who can call it, what proof it requires, what
   action it permits, and which resources the caller can access.
 - A request that fails a required check stops before the protected operation
   runs.
@@ -59,7 +59,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 19a). All of it is in the core crate, for API keys:
+Done (steps 1 to 19c). All of it is in the core crate, for API keys:
 
 | Part | What exists |
 |---|---|
@@ -71,10 +71,10 @@ Done (steps 1 to 19a). All of it is in the core crate, for API keys:
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
-| Routes | `ProtectedRoute<P, A>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
-| Whole check | `authorize_api_key_request(route, profile, key)` returns an `AuthorizedCaller`. No check accepts an `AuthenticatedRoute` yet (step 19b) |
+| Routes | `AuthorizedRoute<P, A>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
+| Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 
-Tests: 47 unit + 14 doc with all features (stable and 1.85); 41 unit + 14 doc
+Tests: 51 unit + 15 doc with all features (stable and 1.85); 45 unit + 15 doc
 without features. Nine of the doc tests are `compile_fail` tests that pin the
 compile-time guarantees.
 
@@ -86,8 +86,10 @@ Hyperswitch routes starts only after that (owner's decision).
 | # | Step | Status |
 |---|---|---|
 | | **A. Finish the core for API keys** | |
-| 19a | Authentication-only routes, the type: `AuthenticatedRoute<P>` | Done |
-| 19b | Authentication-only routes, the check: `authenticate_api_key_request` gives a `VerifiedCaller`; split the error type so the authentication errors have no `ActionDenied`; `compile_fail` tests for each route type sent through the other's check | Next |
+| 19a | Authentication-only routes, the type: `AuthenticatedRoute<P>`; `ProtectedRoute` renamed `AuthorizedRoute` | Done |
+| 19b | Authentication-only routes, the check: `authenticate_api_key_request` gives a `VerifiedCaller`; its own error type `ApiKeyAuthenticationError`, with no `ActionDenied` | Done |
+| 19c | `authorize_api_key_request` is built on the authentication step: one shared private function `authenticate_presented_key`; its error, renamed `ApiKeyAuthorizationError`, is `Authentication(ApiKeyAuthenticationError)` or `ActionDenied` | Done |
+| 19d | `compile_fail` tests for each route type sent through the other's check; the four old copies of the test stand-ins use `src/test_support.rs` | Next |
 | 20 | Credential status (`Active`, `Revoked`) on `ApiKeyRecord`, decided by the library | Planned |
 | | **B. Actix Web adapter** | |
 | 21 | Cargo workspace and the adapter crate `secure-api-actix`: one registration call takes method, path, policy and handler; the library runs the check before the handler | Planned |
@@ -163,17 +165,25 @@ Profile:
 
 Routes:
 
-- **One type per kind of route.** `ProtectedRoute<P, A>` (credential,
+- **One type per kind of route.** `AuthorizedRoute<P, A>` (credential,
   action, resource), `AuthenticatedRoute<P>` (credential only) and
   `PublicRoute`. Each check accepts only its own type, so sending a route
   through the wrong check is a compile error. Reason for a third type over
-  a `ProtectedRoute` with a placeholder action: the handler's caller type
+  an `AuthorizedRoute` with a placeholder action: the handler's caller type
   (`VerifiedCaller` or `AuthorizedCaller`) is then fixed by the route's
   type, with no placeholder and no run-time case.
+- **Names (owner, 2026-12-09).** `AuthorizedRoute` was `ProtectedRoute`
+  until step 19a. The pair `AuthenticatedRoute` / `AuthorizedRoute` matches
+  `VerifiedCaller` / `AuthorizedCaller`.
+- **Both checks run one authentication step, and the errors nest.**
+  `ApiKeyAuthorizationError` (named `ApiKeyRequestError` until step 19c) is
+  `Authentication(ApiKeyAuthenticationError)` or `ActionDenied`. Reason: the
+  authentication rules exist once, and an adapter maps the 401 cases once
+  for both kinds of route.
 - **An `AuthenticatedRoute` states no reason.** It means "any caller of this
   kind", and the library checks no permission for it. Real services need it
   (Hyperswitch: `DashboardNoPermissionAuth`, 26 uses under `routes/`). The
-  route listing (step 22) must show these routes apart from protected ones,
+  route listing (step 22) must show these routes apart from authorized ones,
   so a reviewer sees every route that skips the action check.
 - **Public routes carry a kind from a closed list.** `PublicRouteKind {
   HealthCheck, SignUp, SignIn }`, `#[non_exhaustive]`. There is no `Other`
@@ -182,12 +192,12 @@ Routes:
 - **The route's type names its profile.** The field is
   `PhantomData<fn() -> P>`: it holds no profile value, and the route stays
   `Send + Sync` whatever the profile contains. The check takes
-  `&ProtectedRoute<P, A>` and `&P`, so the two must agree.
-- **`ProtectedRoute::new` puts no bound on `P`, and the struct has no
+  `&AuthorizedRoute<P, A>` and `&P`, so the two must agree.
+- **`AuthorizedRoute::new` puts no bound on `P`, and the struct has no
   derives.** `src/route.rs` stays free of any one mechanism, and a derive
   would demand `Debug` and `Clone` of the profile type.
-- **Webhooks are protected routes with their own profile**, not public
-  routes.
+- **Webhooks require a credential, through their own profile.** They are
+  not public routes.
 - **Sign-in is a public route of kind `SignIn`** until the password profile
   exists (step 28).
 
@@ -245,8 +255,12 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
 - `src/ids.rs` (`MerchantId`, `PaymentId`, `ProfileId`) is Hyperswitch
   vocabulary the core no longer uses outside tests. Move it to the
   Hyperswitch adapter or delete it.
-- The stand-in fingerprinter and stores are copied in four test modules.
-  Move them to `src/test_support.rs`.
+- The cross-route compile errors (an `AuthenticatedRoute` through the
+  authorize check, and the reverse) were checked by hand in a scratch crate.
+  No test pins them until step 19d.
+- The stand-in fingerprinter, store and profile now live in
+  `src/test_support.rs`, but four older test modules still carry their own
+  copies (step 19d).
 
 ## Layout
 
@@ -257,16 +271,17 @@ src/lib.rs               crate root: module list only
 src/caller.rs            VerifiedCaller
 src/action.rs            CallerPermissions, authorize_action, AuthorizedCaller
 src/resource.rs          ResourceStore, load_resource, ResourceAccessError
-src/route.rs             ProtectedRoute, AuthenticatedRoute, PublicRoute, PublicRouteKind, Method
+src/route.rs             AuthorizedRoute, AuthenticatedRoute, PublicRoute, PublicRouteKind, Method
 src/ids.rs               identifier types (see open questions)
-src/test_support.rs      helpers shared by unit tests (test builds only)
+src/test_support.rs      helpers and stand-ins shared by unit tests (test builds only)
 src/api_key.rs           child module list and re-exports only
 src/api_key/key.rs           UnverifiedApiKey, ApiKeyError
 src/api_key/fingerprint.rs   ApiKeyFingerprint, ApiKeyFingerprinter
 src/api_key/store.rs         ApiKeyStore, ApiKeyRecord, Expiry
 src/api_key/profile.rs       ApiKeyAuthProfile
 src/api_key/verify.rs        verify_api_key, ApiKeyVerificationError
-src/api_key/authorize.rs     authorize_api_key_request, ApiKeyRequestError
+src/api_key/authenticate.rs  authenticate_api_key_request, ApiKeyAuthenticationError, authenticate_presented_key (private)
+src/api_key/authorize.rs     authorize_api_key_request, ApiKeyAuthorizationError
 src/api_key/blake3_fingerprint.rs   Blake3Fingerprinter (feature `blake3`)
 ```
 

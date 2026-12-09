@@ -2,43 +2,34 @@
 
 use std::fmt;
 
-use super::{
-    verify_api_key, ApiKeyAuthProfile, ApiKeyError, ApiKeyStore, ApiKeyVerificationError,
-    UnverifiedApiKey,
-};
+use super::authenticate::authenticate_presented_key;
+use super::{ApiKeyAuthProfile, ApiKeyAuthenticationError, ApiKeyStore};
 use crate::action::{authorize_action, AuthorizedCaller, CallerPermissions};
 use crate::route::AuthorizedRoute;
 
-/// Why a request was stopped before its handler.
+/// Why a request to an [`AuthorizedRoute`] was stopped before its handler.
 ///
-/// `E` is the storage's error type. Suggested HTTP answers: `401` for
-/// [`Self::MissingKey`], [`Self::MalformedKey`] and a key that is unknown or
-/// expired; `403` for [`Self::ActionDenied`]; `500` for a failed storage
-/// lookup.
+/// `E` is the storage's error type. Suggested HTTP answers: the ones listed
+/// at [`ApiKeyAuthenticationError`] for [`Self::Authentication`], and `403`
+/// for [`Self::ActionDenied`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ApiKeyRequestError<E> {
-    /// The request carried no API key.
-    MissingKey,
-    /// The request's API key does not have an acceptable shape.
-    MalformedKey(ApiKeyError),
-    /// The key was not verified.
-    Verification(ApiKeyVerificationError<E>),
+pub enum ApiKeyAuthorizationError<E> {
+    /// The request was not authenticated.
+    Authentication(ApiKeyAuthenticationError<E>),
     /// The key is valid, but its identity may not perform the route's action.
     ActionDenied,
 }
 
-impl<E: fmt::Display> fmt::Display for ApiKeyRequestError<E> {
+impl<E: fmt::Display> fmt::Display for ApiKeyAuthorizationError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingKey => write!(f, "the request has no API key"),
-            Self::MalformedKey(error) => write!(f, "{error}"),
-            Self::Verification(error) => write!(f, "{error}"),
+            Self::Authentication(error) => write!(f, "{error}"),
             Self::ActionDenied => write!(f, "the caller is not allowed to perform this action"),
         }
     }
 }
 
-impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {}
+impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyAuthorizationError<E> {}
 
 /// Runs `route`'s policy for a request that presents an API key.
 ///
@@ -55,8 +46,8 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// ```
 /// use secure_api::action::{AuthorizedCaller, CallerPermissions};
 /// use secure_api::api_key::{
-///     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter,
-///     ApiKeyRecord, ApiKeyRequestError, ApiKeyStore, UnverifiedApiKey,
+///     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyAuthorizationError, ApiKeyFingerprint,
+///     ApiKeyFingerprinter, ApiKeyRecord, ApiKeyStore, UnverifiedApiKey,
 /// };
 /// use secure_api::route::{AuthorizedRoute, Method};
 ///
@@ -158,7 +149,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// async fn check_request(
 ///     keys: &SecretKeys,
 ///     presented_key: Option<&str>,
-/// ) -> Result<AuthorizedCaller<Merchant, Action>, ApiKeyRequestError<String>> {
+/// ) -> Result<AuthorizedCaller<Merchant, Action>, ApiKeyAuthorizationError<String>> {
 ///     authorize_api_key_request(&read_payment_route(), keys, presented_key).await
 /// }
 /// ```
@@ -173,8 +164,8 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// ```compile_fail
 /// # use secure_api::action::{AuthorizedCaller, CallerPermissions};
 /// # use secure_api::api_key::{
-/// #     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter,
-/// #     ApiKeyRecord, ApiKeyRequestError, ApiKeyStore, UnverifiedApiKey,
+/// #     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyAuthorizationError, ApiKeyFingerprint,
+/// #     ApiKeyFingerprinter, ApiKeyRecord, ApiKeyStore, UnverifiedApiKey,
 /// # };
 /// # use secure_api::route::{AuthorizedRoute, Method};
 /// # #[derive(Clone)]
@@ -250,7 +241,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// async fn check_request(
 ///     keys: &PublishableKeys,
 ///     presented_key: Option<&str>,
-/// ) -> Result<AuthorizedCaller<Merchant, Action>, ApiKeyRequestError<String>> {
+/// ) -> Result<AuthorizedCaller<Merchant, Action>, ApiKeyAuthorizationError<String>> {
 ///     authorize_api_key_request(&read_payment_route(), keys, presented_key).await
 /// }
 /// ```
@@ -261,8 +252,8 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// ```compile_fail
 /// # use secure_api::action::{AuthorizedCaller, CallerPermissions};
 /// # use secure_api::api_key::{
-/// #     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter,
-/// #     ApiKeyRecord, ApiKeyRequestError, ApiKeyStore, UnverifiedApiKey,
+/// #     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyAuthorizationError, ApiKeyFingerprint,
+/// #     ApiKeyFingerprinter, ApiKeyRecord, ApiKeyStore, UnverifiedApiKey,
 /// # };
 /// # use secure_api::route::{AuthorizedRoute, Method};
 /// # #[derive(Clone)]
@@ -340,7 +331,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// async fn check_request(
 ///     keys: &SecretKeys,
 ///     presented_key: Option<&str>,
-/// ) -> Result<AuthorizedCaller<Merchant, Action>, ApiKeyRequestError<String>> {
+/// ) -> Result<AuthorizedCaller<Merchant, Action>, ApiKeyAuthorizationError<String>> {
 ///     let health = PublicRoute::new(Method::Get, "/health", PublicRouteKind::HealthCheck);
 ///
 ///     authorize_api_key_request(&health, keys, presented_key).await
@@ -350,26 +341,30 @@ pub async fn authorize_api_key_request<P, A>(
     route: &AuthorizedRoute<P, A>,
     profile: &P,
     presented_key: Option<&str>,
-) -> Result<AuthorizedCaller<P::Identity, A>, ApiKeyRequestError<<P::Store as ApiKeyStore>::Error>>
+) -> Result<
+    AuthorizedCaller<P::Identity, A>,
+    ApiKeyAuthorizationError<<P::Store as ApiKeyStore>::Error>,
+>
 where
     P: ApiKeyAuthProfile,
     P::Identity: CallerPermissions<Action = A>,
     A: Clone,
 {
-    let presented_key = presented_key.ok_or(ApiKeyRequestError::MissingKey)?;
-    let key = UnverifiedApiKey::parse(presented_key).map_err(ApiKeyRequestError::MalformedKey)?;
-
-    let caller = verify_api_key(&key, profile.fingerprinter(), profile.store())
+    let caller = authenticate_presented_key(profile, presented_key)
         .await
-        .map_err(ApiKeyRequestError::Verification)?;
+        .map_err(ApiKeyAuthorizationError::Authentication)?;
 
-    authorize_action(caller, route.action().clone()).map_err(|_| ApiKeyRequestError::ActionDenied)
+    authorize_action(caller, route.action().clone())
+        .map_err(|_| ApiKeyAuthorizationError::ActionDenied)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api_key::{ApiKeyFingerprint, ApiKeyFingerprinter, ApiKeyRecord, Expiry};
+    use crate::api_key::{
+        ApiKeyError, ApiKeyFingerprint, ApiKeyFingerprinter, ApiKeyRecord, ApiKeyVerificationError,
+        Expiry, UnverifiedApiKey,
+    };
     use crate::route::Method;
     use crate::test_support::run_ready;
 
@@ -471,7 +466,7 @@ mod tests {
     fn check(
         route: &AuthorizedRoute<MerchantKeys, Action>,
         presented_key: Option<&str>,
-    ) -> Result<AuthorizedCaller<ReadOnlyMerchant, Action>, ApiKeyRequestError<String>> {
+    ) -> Result<AuthorizedCaller<ReadOnlyMerchant, Action>, ApiKeyAuthorizationError<String>> {
         let merchants = MerchantKeys {
             fingerprinter: ReversingFingerprinter,
             keys: OneKeyStore,
@@ -492,14 +487,22 @@ mod tests {
     fn a_request_without_a_key_is_stopped() {
         let error = check(&read_route(), None).unwrap_err();
 
-        assert_eq!(error, ApiKeyRequestError::MissingKey);
+        assert_eq!(
+            error,
+            ApiKeyAuthorizationError::Authentication(ApiKeyAuthenticationError::MissingKey)
+        );
     }
 
     #[test]
     fn a_key_with_a_bad_shape_is_stopped_before_any_lookup() {
         let error = check(&read_route(), Some("")).unwrap_err();
 
-        assert_eq!(error, ApiKeyRequestError::MalformedKey(ApiKeyError::Empty));
+        assert_eq!(
+            error,
+            ApiKeyAuthorizationError::Authentication(ApiKeyAuthenticationError::MalformedKey(
+                ApiKeyError::Empty
+            ))
+        );
     }
 
     #[test]
@@ -508,7 +511,9 @@ mod tests {
 
         assert_eq!(
             error,
-            ApiKeyRequestError::Verification(ApiKeyVerificationError::UnknownKey)
+            ApiKeyAuthorizationError::Authentication(ApiKeyAuthenticationError::Verification(
+                ApiKeyVerificationError::UnknownKey
+            ))
         );
     }
 
@@ -516,6 +521,6 @@ mod tests {
     fn a_valid_key_is_stopped_when_its_identity_may_not_perform_the_action() {
         let error = check(&refund_route(), Some("dev_abc")).unwrap_err();
 
-        assert_eq!(error, ApiKeyRequestError::ActionDenied);
+        assert_eq!(error, ApiKeyAuthorizationError::ActionDenied);
     }
 }

@@ -118,6 +118,22 @@ pub async fn authenticate_api_key_request<P>(
 where
     P: ApiKeyAuthProfile,
 {
+    authenticate_presented_key(profile, presented_key).await
+}
+
+/// Shape-checks and verifies the key a request presented.
+///
+/// This is the authentication step that both API-key route checks start
+/// with: [`authenticate_api_key_request`] and
+/// [`authorize_api_key_request`](super::authorize_api_key_request). It is a
+/// building block for those two, so it is visible only inside `api_key`.
+pub(super) async fn authenticate_presented_key<P>(
+    profile: &P,
+    presented_key: Option<&str>,
+) -> Result<VerifiedCaller<P::Identity>, ApiKeyAuthenticationError<<P::Store as ApiKeyStore>::Error>>
+where
+    P: ApiKeyAuthProfile,
+{
     let presented_key = presented_key.ok_or(ApiKeyAuthenticationError::MissingKey)?;
     let key =
         UnverifiedApiKey::parse(presented_key).map_err(ApiKeyAuthenticationError::MalformedKey)?;
