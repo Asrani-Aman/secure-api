@@ -13,6 +13,64 @@ use super::{ApiKeyFingerprinter, ApiKeyStore};
 /// The trait only describes. It has no method that decides whether a key is
 /// valid, so an implementation cannot skip or replace the check: that stays
 /// in [`verify_api_key`](super::verify_api_key).
+///
+/// The storage must return the identity the profile declares. A profile for
+/// merchants that looks keys up among administrators does not compile:
+///
+/// ```compile_fail
+/// use secure_api::api_key::{
+///     ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter, ApiKeyRecord, ApiKeyStore,
+///     UnverifiedApiKey,
+/// };
+///
+/// struct Merchant;
+/// struct Admin;
+///
+/// struct KeyHasher;
+///
+/// impl ApiKeyFingerprinter for KeyHasher {
+///     fn fingerprint(&self, _key: &UnverifiedApiKey) -> ApiKeyFingerprint {
+///         unimplemented!("left out of this example")
+///     }
+/// }
+///
+/// // This table returns administrators.
+/// struct AdminKeyTable;
+///
+/// impl ApiKeyStore for AdminKeyTable {
+///     type Identity = Admin;
+///     type Error = String;
+///
+///     async fn find(
+///         &self,
+///         _fingerprint: &ApiKeyFingerprint,
+///     ) -> Result<Option<ApiKeyRecord<Admin>>, String> {
+///         unimplemented!("left out of this example")
+///     }
+/// }
+///
+/// struct MerchantKeys {
+///     hasher: KeyHasher,
+///     table: AdminKeyTable,
+/// }
+///
+/// impl ApiKeyAuthProfile for MerchantKeys {
+///     type Identity = Merchant;
+///     type Fingerprinter = KeyHasher;
+///     type Store = AdminKeyTable;
+///
+///     const NAME: &'static str = "merchant";
+///     const HEADER: &'static str = "api-key";
+///
+///     fn fingerprinter(&self) -> &KeyHasher {
+///         &self.hasher
+///     }
+///
+///     fn store(&self) -> &AdminKeyTable {
+///         &self.table
+///     }
+/// }
+/// ```
 pub trait ApiKeyAuthProfile {
     /// Who a verified key belongs to.
     type Identity;

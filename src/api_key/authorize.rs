@@ -7,20 +7,16 @@ use super::{
     UnverifiedApiKey,
 };
 use crate::action::{authorize_action, AuthorizedCaller, CallerPermissions};
-use crate::route::{Credential, ProtectedRoute};
+use crate::route::ProtectedRoute;
 
 /// Why a request was stopped before its handler.
 ///
 /// `E` is the storage's error type. Suggested HTTP answers: `401` for
 /// [`Self::MissingKey`], [`Self::MalformedKey`] and a key that is unknown or
-/// expired; `403` for [`Self::ActionDenied`]; `500` for
-/// [`Self::ApiKeyNotAccepted`] and a failed storage lookup.
+/// expired; `403` for [`Self::ActionDenied`]; `500` for a failed storage
+/// lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeyRequestError<E> {
-    /// The route's policy does not accept API keys. It accepts other
-    /// credentials only, so sending the request through this check is a
-    /// mistake in the application's wiring.
-    ApiKeyNotAccepted,
     /// The request carried no API key.
     MissingKey,
     /// The request's API key does not have an acceptable shape.
@@ -34,7 +30,6 @@ pub enum ApiKeyRequestError<E> {
 impl<E: fmt::Display> fmt::Display for ApiKeyRequestError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ApiKeyNotAccepted => write!(f, "this route does not accept API keys"),
             Self::MissingKey => write!(f, "the request has no API key"),
             Self::MalformedKey(error) => write!(f, "{error}"),
             Self::Verification(error) => write!(f, "{error}"),
@@ -47,18 +42,312 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 
 /// Runs `route`'s policy for a request that presents an API key.
 ///
-/// Only a [`ProtectedRoute`] can be passed. A
-/// [`PublicRoute`](crate::route::PublicRoute) is a different type, so
-/// sending one through this check does not compile.
+/// `route` names its profile in its type, and `profile` must be a value of
+/// that same type. The profile supplies the fingerprinter and the storage
+/// for that kind of caller. `presented_key` is the raw text the request
+/// sent, or `None` if it sent no key. The key is shape-checked and verified,
+/// and the resulting caller is checked against the action the route
+/// declares. The returned [`AuthorizedCaller`] is what a handler for this
+/// route should require as an argument.
 ///
-/// `profile` says which kind of caller the route expects, and supplies the
-/// fingerprinter and the storage for that kind. `presented_key` is the raw
-/// text the request sent, or `None` if it sent no key. The key is
-/// shape-checked and verified, and the resulting caller is checked against
-/// the action the route declares. The returned [`AuthorizedCaller`] is what
-/// a handler for this route should require as an argument.
+/// # Example
+///
+/// ```
+/// use secure_api::action::{AuthorizedCaller, CallerPermissions};
+/// use secure_api::api_key::{
+///     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter,
+///     ApiKeyRecord, ApiKeyRequestError, ApiKeyStore, UnverifiedApiKey,
+/// };
+/// use secure_api::route::{Method, ProtectedRoute};
+///
+/// #[derive(Clone)]
+/// enum Action {
+///     ReadPayment,
+/// }
+///
+/// struct Merchant;
+///
+/// impl CallerPermissions for Merchant {
+///     type Action = Action;
+///
+///     fn permits(&self, _action: &Action) -> bool {
+///         true
+///     }
+/// }
+///
+/// // A real service computes a keyed hash here.
+/// struct KeyHasher;
+///
+/// impl ApiKeyFingerprinter for KeyHasher {
+///     fn fingerprint(&self, _key: &UnverifiedApiKey) -> ApiKeyFingerprint {
+///         unimplemented!("left out of this example")
+///     }
+/// }
+///
+/// // A real service looks the fingerprint up in its database here.
+/// struct KeyTable;
+///
+/// impl ApiKeyStore for KeyTable {
+///     type Identity = Merchant;
+///     type Error = String;
+///
+///     async fn find(
+///         &self,
+///         _fingerprint: &ApiKeyFingerprint,
+///     ) -> Result<Option<ApiKeyRecord<Merchant>>, String> {
+///         unimplemented!("left out of this example")
+///     }
+/// }
+///
+/// // Two kinds of caller. They share the hasher type, the table type and the
+/// // identity type, so only the profile type tells them apart.
+/// struct SecretKeys {
+///     hasher: KeyHasher,
+///     table: KeyTable,
+/// }
+///
+/// impl ApiKeyAuthProfile for SecretKeys {
+///     type Identity = Merchant;
+///     type Fingerprinter = KeyHasher;
+///     type Store = KeyTable;
+///
+///     const NAME: &'static str = "secret key";
+///     const HEADER: &'static str = "api-key";
+///
+///     fn fingerprinter(&self) -> &KeyHasher {
+///         &self.hasher
+///     }
+///
+///     fn store(&self) -> &KeyTable {
+///         &self.table
+///     }
+/// }
+///
+/// struct PublishableKeys {
+///     hasher: KeyHasher,
+///     table: KeyTable,
+/// }
+///
+/// impl ApiKeyAuthProfile for PublishableKeys {
+///     type Identity = Merchant;
+///     type Fingerprinter = KeyHasher;
+///     type Store = KeyTable;
+///
+///     const NAME: &'static str = "publishable key";
+///     const HEADER: &'static str = "api-key";
+///
+///     fn fingerprinter(&self) -> &KeyHasher {
+///         &self.hasher
+///     }
+///
+///     fn store(&self) -> &KeyTable {
+///         &self.table
+///     }
+/// }
+///
+/// // The route's type says which profile it accepts: `SecretKeys`.
+/// fn read_payment_route() -> ProtectedRoute<SecretKeys, Action> {
+///     ProtectedRoute::new(
+///         Method::Get,
+///         "/payments/{payment_id}",
+///         Action::ReadPayment,
+///         "payment",
+///     )
+/// }
+///
+/// async fn check_request(
+///     keys: &SecretKeys,
+///     presented_key: Option<&str>,
+/// ) -> Result<AuthorizedCaller<Merchant, Action>, ApiKeyRequestError<String>> {
+///     authorize_api_key_request(&read_payment_route(), keys, presented_key).await
+/// }
+/// ```
+///
+/// # What does not compile
+///
+/// Both examples below start with the same types as the example above.
+///
+/// A route declared for one profile cannot be checked with another profile,
+/// even when the two share their storage type and their identity type:
+///
+/// ```compile_fail
+/// # use secure_api::action::{AuthorizedCaller, CallerPermissions};
+/// # use secure_api::api_key::{
+/// #     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter,
+/// #     ApiKeyRecord, ApiKeyRequestError, ApiKeyStore, UnverifiedApiKey,
+/// # };
+/// # use secure_api::route::{Method, ProtectedRoute};
+/// # #[derive(Clone)]
+/// # enum Action {
+/// #     ReadPayment,
+/// # }
+/// # struct Merchant;
+/// # impl CallerPermissions for Merchant {
+/// #     type Action = Action;
+/// #     fn permits(&self, _action: &Action) -> bool {
+/// #         true
+/// #     }
+/// # }
+/// # struct KeyHasher;
+/// # impl ApiKeyFingerprinter for KeyHasher {
+/// #     fn fingerprint(&self, _key: &UnverifiedApiKey) -> ApiKeyFingerprint {
+/// #         unimplemented!("left out of this example")
+/// #     }
+/// # }
+/// # struct KeyTable;
+/// # impl ApiKeyStore for KeyTable {
+/// #     type Identity = Merchant;
+/// #     type Error = String;
+/// #     async fn find(
+/// #         &self,
+/// #         _fingerprint: &ApiKeyFingerprint,
+/// #     ) -> Result<Option<ApiKeyRecord<Merchant>>, String> {
+/// #         unimplemented!("left out of this example")
+/// #     }
+/// # }
+/// # struct SecretKeys {
+/// #     hasher: KeyHasher,
+/// #     table: KeyTable,
+/// # }
+/// # impl ApiKeyAuthProfile for SecretKeys {
+/// #     type Identity = Merchant;
+/// #     type Fingerprinter = KeyHasher;
+/// #     type Store = KeyTable;
+/// #     const NAME: &'static str = "secret key";
+/// #     const HEADER: &'static str = "api-key";
+/// #     fn fingerprinter(&self) -> &KeyHasher {
+/// #         &self.hasher
+/// #     }
+/// #     fn store(&self) -> &KeyTable {
+/// #         &self.table
+/// #     }
+/// # }
+/// # struct PublishableKeys {
+/// #     hasher: KeyHasher,
+/// #     table: KeyTable,
+/// # }
+/// # impl ApiKeyAuthProfile for PublishableKeys {
+/// #     type Identity = Merchant;
+/// #     type Fingerprinter = KeyHasher;
+/// #     type Store = KeyTable;
+/// #     const NAME: &'static str = "publishable key";
+/// #     const HEADER: &'static str = "api-key";
+/// #     fn fingerprinter(&self) -> &KeyHasher {
+/// #         &self.hasher
+/// #     }
+/// #     fn store(&self) -> &KeyTable {
+/// #         &self.table
+/// #     }
+/// # }
+/// # fn read_payment_route() -> ProtectedRoute<SecretKeys, Action> {
+/// #     ProtectedRoute::new(
+/// #         Method::Get,
+/// #         "/payments/{payment_id}",
+/// #         Action::ReadPayment,
+/// #         "payment",
+/// #     )
+/// # }
+/// async fn check_request(
+///     keys: &PublishableKeys,
+///     presented_key: Option<&str>,
+/// ) -> Result<AuthorizedCaller<Merchant, Action>, ApiKeyRequestError<String>> {
+///     authorize_api_key_request(&read_payment_route(), keys, presented_key).await
+/// }
+/// ```
+///
+/// A [`PublicRoute`](crate::route::PublicRoute) is a different type from a
+/// [`ProtectedRoute`], so it cannot be sent through this check:
+///
+/// ```compile_fail
+/// # use secure_api::action::{AuthorizedCaller, CallerPermissions};
+/// # use secure_api::api_key::{
+/// #     authorize_api_key_request, ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter,
+/// #     ApiKeyRecord, ApiKeyRequestError, ApiKeyStore, UnverifiedApiKey,
+/// # };
+/// # use secure_api::route::{Method, ProtectedRoute};
+/// # #[derive(Clone)]
+/// # enum Action {
+/// #     ReadPayment,
+/// # }
+/// # struct Merchant;
+/// # impl CallerPermissions for Merchant {
+/// #     type Action = Action;
+/// #     fn permits(&self, _action: &Action) -> bool {
+/// #         true
+/// #     }
+/// # }
+/// # struct KeyHasher;
+/// # impl ApiKeyFingerprinter for KeyHasher {
+/// #     fn fingerprint(&self, _key: &UnverifiedApiKey) -> ApiKeyFingerprint {
+/// #         unimplemented!("left out of this example")
+/// #     }
+/// # }
+/// # struct KeyTable;
+/// # impl ApiKeyStore for KeyTable {
+/// #     type Identity = Merchant;
+/// #     type Error = String;
+/// #     async fn find(
+/// #         &self,
+/// #         _fingerprint: &ApiKeyFingerprint,
+/// #     ) -> Result<Option<ApiKeyRecord<Merchant>>, String> {
+/// #         unimplemented!("left out of this example")
+/// #     }
+/// # }
+/// # struct SecretKeys {
+/// #     hasher: KeyHasher,
+/// #     table: KeyTable,
+/// # }
+/// # impl ApiKeyAuthProfile for SecretKeys {
+/// #     type Identity = Merchant;
+/// #     type Fingerprinter = KeyHasher;
+/// #     type Store = KeyTable;
+/// #     const NAME: &'static str = "secret key";
+/// #     const HEADER: &'static str = "api-key";
+/// #     fn fingerprinter(&self) -> &KeyHasher {
+/// #         &self.hasher
+/// #     }
+/// #     fn store(&self) -> &KeyTable {
+/// #         &self.table
+/// #     }
+/// # }
+/// # struct PublishableKeys {
+/// #     hasher: KeyHasher,
+/// #     table: KeyTable,
+/// # }
+/// # impl ApiKeyAuthProfile for PublishableKeys {
+/// #     type Identity = Merchant;
+/// #     type Fingerprinter = KeyHasher;
+/// #     type Store = KeyTable;
+/// #     const NAME: &'static str = "publishable key";
+/// #     const HEADER: &'static str = "api-key";
+/// #     fn fingerprinter(&self) -> &KeyHasher {
+/// #         &self.hasher
+/// #     }
+/// #     fn store(&self) -> &KeyTable {
+/// #         &self.table
+/// #     }
+/// # }
+/// # fn read_payment_route() -> ProtectedRoute<SecretKeys, Action> {
+/// #     ProtectedRoute::new(
+/// #         Method::Get,
+/// #         "/payments/{payment_id}",
+/// #         Action::ReadPayment,
+/// #         "payment",
+/// #     )
+/// # }
+/// use secure_api::route::{PublicRoute, PublicRouteKind};
+///
+/// async fn check_request(
+///     keys: &SecretKeys,
+///     presented_key: Option<&str>,
+/// ) -> Result<AuthorizedCaller<Merchant, Action>, ApiKeyRequestError<String>> {
+///     let health = PublicRoute::new(Method::Get, "/health", PublicRouteKind::HealthCheck);
+///
+///     authorize_api_key_request(&health, keys, presented_key).await
+/// }
+/// ```
 pub async fn authorize_api_key_request<P, A>(
-    route: &ProtectedRoute<A>,
+    route: &ProtectedRoute<P, A>,
     profile: &P,
     presented_key: Option<&str>,
 ) -> Result<AuthorizedCaller<P::Identity, A>, ApiKeyRequestError<<P::Store as ApiKeyStore>::Error>>
@@ -67,10 +356,6 @@ where
     P::Identity: CallerPermissions<Action = A>,
     A: Clone,
 {
-    if !route.credentials().contains(&Credential::ApiKey) {
-        return Err(ApiKeyRequestError::ApiKeyNotAccepted);
-    }
-
     let presented_key = presented_key.ok_or(ApiKeyRequestError::MissingKey)?;
     let key = UnverifiedApiKey::parse(presented_key).map_err(ApiKeyRequestError::MalformedKey)?;
 
@@ -165,28 +450,26 @@ mod tests {
         }
     }
 
-    fn read_route() -> ProtectedRoute<Action> {
+    fn read_route() -> ProtectedRoute<MerchantKeys, Action> {
         ProtectedRoute::new(
             Method::Get,
             "/payments/{payment_id}",
-            Credential::ApiKey,
             Action::ReadPayment,
             "payment",
         )
     }
 
-    fn refund_route() -> ProtectedRoute<Action> {
+    fn refund_route() -> ProtectedRoute<MerchantKeys, Action> {
         ProtectedRoute::new(
             Method::Post,
             "/payments/{payment_id}/refund",
-            Credential::ApiKey,
             Action::RefundPayment,
             "payment",
         )
     }
 
     fn check(
-        route: &ProtectedRoute<Action>,
+        route: &ProtectedRoute<MerchantKeys, Action>,
         presented_key: Option<&str>,
     ) -> Result<AuthorizedCaller<ReadOnlyMerchant, Action>, ApiKeyRequestError<String>> {
         let merchants = MerchantKeys {

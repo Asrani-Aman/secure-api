@@ -2,8 +2,9 @@
 //!
 //! There are two kinds of route, and each has its own type:
 //!
-//! - A [`ProtectedRoute`] requires a credential, and names the action and
-//!   the kind of resource. The request checks accept only this type.
+//! - A [`ProtectedRoute`] requires a credential. Its type names the profile,
+//!   which is the kind of caller it accepts, and its value names the action
+//!   and the kind of resource. The request checks accept only this type.
 //! - A [`PublicRoute`] requires no credential. It must say which
 //!   [`PublicRouteKind`] it is.
 //!
@@ -12,16 +13,19 @@
 //! therefore cannot expose a route whose policy nobody wrote down.
 //!
 //! ```
-//! use secure_api::route::{Credential, Method, ProtectedRoute, PublicRoute, PublicRouteKind};
+//! use secure_api::route::{Method, ProtectedRoute, PublicRoute, PublicRouteKind};
 //!
 //! enum Action {
 //!     ReadPayment,
 //! }
 //!
-//! let read_payment = ProtectedRoute::new(
+//! // Stands in for the application's profile for merchants. A full profile
+//! // is shown at `secure_api::api_key::authorize_api_key_request`.
+//! struct MerchantKeys;
+//!
+//! let read_payment: ProtectedRoute<MerchantKeys, Action> = ProtectedRoute::new(
 //!     Method::Get,
 //!     "/payments/{payment_id}",
-//!     Credential::ApiKey,
 //!     Action::ReadPayment,
 //!     "payment",
 //! );
@@ -34,16 +38,19 @@
 //! Filling in the fields directly, to get around `new`, does not compile:
 //!
 //! ```compile_fail
+//! use std::marker::PhantomData;
+//!
 //! use secure_api::route::{Method, ProtectedRoute};
 //!
 //! struct Action;
+//! struct MerchantKeys;
 //!
-//! let route = ProtectedRoute {
+//! let route: ProtectedRoute<MerchantKeys, Action> = ProtectedRoute {
 //!     method: Method::Get,
 //!     path: "/payments/{payment_id}",
-//!     credentials: Vec::new(),
 //!     action: Action,
 //!     resource: "payment",
+//!     profile: PhantomData,
 //! };
 //! ```
 //!
@@ -60,6 +67,8 @@
 //! );
 //! ```
 
+use std::marker::PhantomData;
+
 /// The HTTP method of a route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -75,46 +84,40 @@ pub enum Method {
     Delete,
 }
 
-/// A kind of credential a route accepts as proof of who is calling.
-///
-/// More kinds are added as this crate gains verification methods.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Credential {
-    /// An API key, verified by [`crate::api_key::verify_api_key`].
-    ApiKey,
-}
-
 /// A route that requires a credential, and its security policy.
 ///
-/// `A` is the application's action type.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProtectedRoute<A> {
+/// `P` is the profile: the application's type for one kind of caller, such
+/// as its merchants. It says which credential the route accepts and whose
+/// keys are looked up. `A` is the application's action type.
+///
+/// The route holds the profile's type and no profile value. A route is
+/// declared once, when the service starts, while the value that owns the
+/// storage may be built later, even per request. The value is passed to the
+/// check, which accepts only the profile type the route names.
+pub struct ProtectedRoute<P, A> {
     method: Method,
     path: &'static str,
-    credentials: Vec<Credential>,
     action: A,
     resource: &'static str,
+    profile: PhantomData<fn() -> P>,
 }
 
-impl<A> ProtectedRoute<A> {
+impl<P, A> ProtectedRoute<P, A> {
     /// Describes a route that requires a credential.
     ///
-    /// The caller must present a `credential`, be permitted to perform
-    /// `action`, and may only reach the `resource` kind within its own scope.
-    pub fn new(
-        method: Method,
-        path: &'static str,
-        credential: Credential,
-        action: A,
-        resource: &'static str,
-    ) -> Self {
+    /// The caller must present the credential of profile `P`, be permitted
+    /// to perform `action`, and may only reach the `resource` kind within
+    /// its own scope.
+    ///
+    /// No argument mentions `P`, so write it in the route's type, as in
+    /// `let route: ProtectedRoute<MerchantKeys, Action> = ProtectedRoute::new(..)`.
+    pub fn new(method: Method, path: &'static str, action: A, resource: &'static str) -> Self {
         Self {
             method,
             path,
-            credentials: vec![credential],
             action,
             resource,
+            profile: PhantomData,
         }
     }
 
@@ -126,11 +129,6 @@ impl<A> ProtectedRoute<A> {
     /// The route's path pattern, such as `/payments/{payment_id}`.
     pub fn path(&self) -> &'static str {
         self.path
-    }
-
-    /// The kinds of credential the route accepts.
-    pub fn credentials(&self) -> &[Credential] {
-        &self.credentials
     }
 
     /// The action the caller must be permitted to perform.
@@ -206,19 +204,20 @@ mod tests {
         ReadPayment,
     }
 
+    /// Stands in for an application's profile type.
+    struct MerchantKeys;
+
     #[test]
     fn a_protected_route_records_its_whole_policy() {
-        let route = ProtectedRoute::new(
+        let route: ProtectedRoute<MerchantKeys, Action> = ProtectedRoute::new(
             Method::Get,
             "/payments/{payment_id}",
-            Credential::ApiKey,
             Action::ReadPayment,
             "payment",
         );
 
         assert_eq!(route.method(), Method::Get);
         assert_eq!(route.path(), "/payments/{payment_id}");
-        assert_eq!(route.credentials(), [Credential::ApiKey]);
         assert_eq!(route.action(), &Action::ReadPayment);
         assert_eq!(route.resource(), "payment");
     }
