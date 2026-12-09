@@ -59,7 +59,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 19d). All of it is in the core crate, for API keys:
+Done (steps 1 to 19e). All of it is in the core crate, for API keys:
 
 | Part | What exists |
 |---|---|
@@ -90,8 +90,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 19b | Authentication-only routes, the check: `authenticate_api_key_request` gives a `VerifiedCaller`; its own error type `ApiKeyAuthenticationError`, with no `ActionDenied` | Done |
 | 19c | `authorize_api_key_request` is built on the authentication step: one shared private function `authenticate_presented_key`; its error, renamed `ApiKeyAuthorizationError`, is `Authentication(ApiKeyAuthenticationError)` or `ActionDenied` | Done |
 | 19d | `compile_fail` tests: each route type sent through the other's check, and the wrong profile through `authenticate_api_key_request`; the five long ones moved to `src/api_key/compile_fail_tests.rs` | Done |
-| 19e | Optional cleanup, owner to decide: delete the exact copies of the test stand-ins (all three in `profile.rs`; the fingerprinter in `fingerprint.rs`, `verify.rs`, `authorize.rs`) and use `src/test_support.rs`. The stores in `verify.rs` and `authorize.rs` differ and stay | Next |
-| 20 | Credential status (`Active`, `Revoked`) on `ApiKeyRecord`, decided by the library | Planned |
+| 19e | Exact copies of the test stand-ins deleted (all three in `profile.rs`; the fingerprinter in `fingerprint.rs`, `verify.rs`, `authorize.rs`); those tests use `src/test_support.rs` | Done |
+| 20 | Credential status (`Active`, `Revoked`) on `ApiKeyRecord`, decided by the library | Next |
 | | **B. Actix Web adapter** | |
 | 21 | Cargo workspace and the adapter crate `secure-api-actix`: one registration call takes method, path, policy and handler; the library runs the check before the handler | Planned |
 | 22 | Route listing (every route with its policy; public routes by kind) and start-up validation | Planned |
@@ -261,9 +261,9 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
 - `src/ids.rs` (`MerchantId`, `PaymentId`, `ProfileId`) is Hyperswitch
   vocabulary the core no longer uses outside tests. Move it to the
   Hyperswitch adapter or delete it.
-- The stand-in fingerprinter, store and profile now live in
-  `src/test_support.rs`, but four older test modules still carry exact
-  copies of some of them, about 75 lines (step 19e, optional).
+- Shared test stand-ins live in `src/test_support.rs`. The stores in the
+  `verify.rs`, `authorize.rs` and `store.rs` tests differ on purpose
+  (expiry field, identity with permissions) and stay local.
 
 ## Layout
 

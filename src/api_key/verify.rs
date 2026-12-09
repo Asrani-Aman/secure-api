@@ -88,17 +88,7 @@ mod tests {
 
     use super::*;
     use crate::api_key::{ApiKeyFingerprint, ApiKeyRecord};
-    use crate::test_support::run_ready;
-
-    /// Stand-in for a real algorithm: reverses the key's bytes.
-    struct ReversingFingerprinter;
-
-    impl ApiKeyFingerprinter for ReversingFingerprinter {
-        fn fingerprint(&self, key: &UnverifiedApiKey) -> ApiKeyFingerprint {
-            let reversed = key.expose_secret().bytes().rev().collect();
-            ApiKeyFingerprint::from_bytes(reversed)
-        }
-    }
+    use crate::test_support::{run_ready, ReversingFingerprinter};
 
     /// Stand-in storage holding the key `dev_abc`, owned by `merchant_a`.
     struct OneKeyStore {

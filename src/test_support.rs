@@ -19,7 +19,8 @@ pub(crate) fn run_ready<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// Stand-in for a real algorithm: reverses the key's bytes.
+/// Stand-in for a real algorithm: reverses the key's bytes. It is not
+/// one-way, so it is only fit for tests.
 pub(crate) struct ReversingFingerprinter;
 
 impl ApiKeyFingerprinter for ReversingFingerprinter {

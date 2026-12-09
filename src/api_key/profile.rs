@@ -98,66 +98,9 @@ pub trait ApiKeyAuthProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api_key::{
-        verify_api_key, ApiKeyFingerprint, ApiKeyRecord, Expiry, UnverifiedApiKey,
-    };
+    use crate::api_key::{verify_api_key, UnverifiedApiKey};
     use crate::caller::VerifiedCaller;
-    use crate::test_support::run_ready;
-
-    /// Stand-in for a real algorithm: reverses the key's bytes.
-    struct ReversingFingerprinter;
-
-    impl ApiKeyFingerprinter for ReversingFingerprinter {
-        fn fingerprint(&self, key: &UnverifiedApiKey) -> ApiKeyFingerprint {
-            let reversed = key.expose_secret().bytes().rev().collect();
-            ApiKeyFingerprint::from_bytes(reversed)
-        }
-    }
-
-    /// Stand-in storage holding the key `dev_abc`, owned by `merchant_a`.
-    struct OneKeyStore;
-
-    impl ApiKeyStore for OneKeyStore {
-        type Identity = String;
-        type Error = String;
-
-        async fn find(
-            &self,
-            fingerprint: &ApiKeyFingerprint,
-        ) -> Result<Option<ApiKeyRecord<String>>, String> {
-            if fingerprint.as_bytes() == b"cba_ved" {
-                Ok(Some(ApiKeyRecord {
-                    identity: "merchant_a".to_owned(),
-                    expiry: Expiry::Never,
-                }))
-            } else {
-                Ok(None)
-            }
-        }
-    }
-
-    /// The profile an application would write for its merchants.
-    struct MerchantKeys {
-        fingerprinter: ReversingFingerprinter,
-        keys: OneKeyStore,
-    }
-
-    impl ApiKeyAuthProfile for MerchantKeys {
-        type Identity = String;
-        type Fingerprinter = ReversingFingerprinter;
-        type Store = OneKeyStore;
-
-        const NAME: &'static str = "merchant";
-        const HEADER: &'static str = "api-key";
-
-        fn fingerprinter(&self) -> &ReversingFingerprinter {
-            &self.fingerprinter
-        }
-
-        fn store(&self) -> &OneKeyStore {
-            &self.keys
-        }
-    }
+    use crate::test_support::{run_ready, MerchantKeys};
 
     /// Verifies `key` knowing nothing about the caller kind except that it
     /// has a profile, which is how library code will use the trait.
@@ -172,10 +115,7 @@ mod tests {
 
     #[test]
     fn a_profile_provides_everything_needed_to_verify_a_key() {
-        let merchants = MerchantKeys {
-            fingerprinter: ReversingFingerprinter,
-            keys: OneKeyStore,
-        };
+        let merchants = MerchantKeys::new();
         let key = UnverifiedApiKey::parse("dev_abc").unwrap();
 
         let caller = run_ready(verify_through(&merchants, &key)).unwrap();

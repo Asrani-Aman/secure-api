@@ -34,17 +34,7 @@ pub trait ApiKeyFingerprinter {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Stand-in for a real algorithm: reverses the key's bytes. It is not
-    /// one-way, so it is only fit for tests.
-    struct ReversingFingerprinter;
-
-    impl ApiKeyFingerprinter for ReversingFingerprinter {
-        fn fingerprint(&self, key: &UnverifiedApiKey) -> ApiKeyFingerprint {
-            let reversed = key.expose_secret().bytes().rev().collect();
-            ApiKeyFingerprint::from_bytes(reversed)
-        }
-    }
+    use crate::test_support::ReversingFingerprinter;
 
     #[test]
     fn fingerprinter_gives_the_same_fingerprint_for_the_same_key() {
