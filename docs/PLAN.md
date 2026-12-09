@@ -80,7 +80,10 @@ the protected operation runs.
 | 17 | Demo without a web server: `examples/payments_demo.rs` and `docs/DEMO.md` | Done (example removed 2026-12-08) |
 | 17a | Separate demo service `../secure-api-demo` (Actix Web, real HTTP routes) | Done |
 | 18 | Profile trait `ApiKeyAuthProfile` (shape C; name chosen by the owner): one struct per kind of caller owns the fingerprinter and store and states the identity, name and header | Done |
-| 18a | The route names its profile, and `authorize_api_key_request` takes the profile instead of a separate fingerprinter and store | Next |
+| 18a | Design turn: how a route names its profile and what a public route looks like | Done (two types; public routes carry a kind) |
+| 18b | The check takes a profile instead of a separate fingerprinter and store | Done |
+| 18c | Two route types: `PublicRoute` with a `PublicRouteKind` (closed list), and `ProtectedRoute<A>` in place of `Route<A>`; the check accepts only `ProtectedRoute` | Done |
+| 18d | `ProtectedRoute<P, A>` carries its profile type; `Credential` and `ApiKeyNotAccepted` removed; `compile_fail` tests for the wrong profile, a mismatched store identity, and a public route sent through the check | Next |
 | 19 | Authentication-only routes: a policy with no action or resource, giving a `VerifiedCaller` | Planned |
 | 20 | Credential status (`Active`, `Revoked`) on `ApiKeyRecord`, decided by the library | Planned |
 | 21 | Cargo workspace and the Actix Web adapter crate (`secure-api-actix`): the library runs the check; registration requires a `Route` | Planned |
@@ -91,6 +94,7 @@ the protected operation runs.
 | 26 | Mechanism: encrypted token (JWE around a JWS) | Planned |
 | 27 | Mechanism: mutual TLS | Planned |
 | 28 | Tests for tampered, stale, revoked and ambiguous requests; start-up validation; no-bypass build check | Planned |
+| 29 | Mechanism: password sign-in as a profile, so sign-in stops being a public route (owner, 2026-12-09: after the main steps) | Planned |
 
 Rows marked "Planned" are a working order, not a commitment. Revise them when
 a step shows the plan is wrong.
@@ -213,7 +217,8 @@ Hyperswitch alone has merchant keys, dashboard users with organization and
 role, admin keys with no merchant, and connector webhooks. Built in step 9
 for the owner to confirm in review.
 
-**Route policy (step 14).** `src/route.rs` has `Route<A>` with private
+**Route policy (step 14; replaced by two types in step 18c, see the note
+after "The check takes a profile").** `src/route.rs` had `Route<A>` with private
 fields and two constructors, `Route::protected(method, path, credential,
 action, resource)` and `Route::public(method, path, reason)`. There is no
 constructor without a policy, and outside code cannot fill in the fields
@@ -228,8 +233,9 @@ only until step 15; `resource` is a text label that no code checks against
 the `ResourceStore` the handler uses; a route accepts one credential kind
 until a second method exists; `reason` may be an empty string.
 
-**Running the policy (step 15).** `authorize_api_key_request(route,
-presented_key, fingerprinter, store)` in `src/api_key/authorize.rs` reads the
+**Running the policy (step 15, signature changed in 18b).**
+`authorize_api_key_request(route, profile, presented_key)` in
+`src/api_key/authorize.rs` reads the
 route's policy, shape-checks and verifies the key, and checks the caller
 against the action the route declares. It returns the `AuthorizedCaller`
 instead of calling a handler: the adapter passes that value to the handler,
@@ -243,6 +249,65 @@ adapter step); the "does not list API key" branch has no test until a second
 credential kind exists; the key text is not trimmed (Hyperswitch trims it,
 `crates/router/src/services/authentication.rs:726`); the resource check is
 still the handler's job through `load_resource`.
+
+**The check takes a profile (step 18b, 2026-12-09).** The function's generics
+went from `<A, F, S>` (action, fingerprinter, store) to `<P, A>` (profile,
+action). The caller passes one `&P` where it passed `&F` and `&S`, so the
+fingerprinter and the store can no longer come from two different kinds of
+caller. The error type is written `<P::Store as ApiKeyStore>::Error`: the
+short form `P::Store::Error` is rejected with `E0223 ambiguous associated
+type` (checked in a scratch crate on stable 1.100). The body and the six
+tests' assertions are unchanged. Not done yet: the `Route` does not say which
+profile it expects, so any profile whose identity uses the route's action
+type is accepted, including the wrong one. Step 18d closes that.
+
+**Two route types (step 18c, 2026-12-09).** `Route<A>` and `RoutePolicy<A>`
+are gone. `src/route.rs` now has:
+
+- `ProtectedRoute<A>`: `new(method, path, credential, action, resource)`,
+  private fields, accessors `method`, `path`, `credentials`, `action`,
+  `resource`. Same content as the old protected policy, stored flat.
+- `PublicRoute`: `new(method, path, kind)`, private fields, accessors
+  `method`, `path`, `kind`.
+- `PublicRouteKind { HealthCheck, SignUp, SignIn }`, `#[non_exhaustive]`.
+  No kind takes free text (owner's decision, 2026-12-09). A `compile_fail`
+  doc test uses `PublicRouteKind::Other("...")`, so adding such a variant
+  later breaks the test.
+
+`authorize_api_key_request` takes `&ProtectedRoute<A>`. Checked in a scratch
+crate that depends on this one by path (stable 1.100; the control case also
+on 1.85):
+
+| Attempt | Result |
+|---|---|
+| `ProtectedRoute` through the check (control) | builds |
+| `PublicRoute` through the check | `E0308`, expected `&ProtectedRoute<Action>`, found `&PublicRoute` |
+| `PublicRouteKind::Other("internal tool")` | `E0599`, no variant named `Other` |
+| A string where the kind goes | `E0308`, expected `PublicRouteKind`, found `&str` |
+| `PublicRoute { .. }` or `ProtectedRoute { .. }` written as a literal | `E0451`, fields are private |
+| `match` on the kind with no `_` arm, from another crate | `E0004`, a wildcard is necessary |
+
+Consequences and limits:
+
+- The run-time test "a public route gives `ApiKeyNotAccepted`" was deleted:
+  that request can no longer be written. Unit tests went from 47 to 46 and
+  doc tests from 9 to 10 (all features).
+- `ApiKeyRequestError::ApiKeyNotAccepted` is now unreachable: every
+  `ProtectedRoute` lists `Credential::ApiKey`, the only credential kind.
+  It and `Credential` are removed in 18d, when the profile type says the
+  mechanism.
+- "A public route cannot go through the check" is verified by hand above
+  but not pinned by a test in the crate. It needs a full profile in a doc
+  test; it is added in 18d together with the wrong-profile test, which
+  needs the same setup.
+- The kind is a label, not a check. Nothing stops a developer from marking
+  a data route `HealthCheck`. The step-22 listing of public routes by kind
+  is what makes that visible to a reviewer.
+- The constructors are not `const fn` yet, so routes cannot be `static`
+  values. The 18a probe showed `const fn` works; add it when the adapter
+  needs it (step 21).
+- A `PublicRoute` records no free-text reason any more. The kind is the
+  reason.
 
 **Profile scope lives in the application.** Step 7 put a `ProfileScope` enum
 in the core; step 9 moved it into the tests of `src/caller.rs` as an example
@@ -258,12 +323,11 @@ named profile must be loaded by merchant ID and profile ID together
 ```
 Cargo.toml               package settings and lint levels
 docs/PLAN.md             this file
-docs/DEMO.md             presenter's script for the demo service
 src/lib.rs               crate root: module list only
 src/caller.rs            VerifiedCaller
 src/action.rs            CallerPermissions, authorize_action, AuthorizedCaller
 src/resource.rs          ResourceStore, load_resource, ResourceAccessError
-src/route.rs             Route, RoutePolicy, Credential, Method
+src/route.rs             ProtectedRoute, PublicRoute, PublicRouteKind, Credential, Method
 src/ids.rs               identifier types (see Open questions)
 src/test_support.rs      helpers shared by unit tests (test builds only)
 src/api_key.rs           child module list and re-exports only
@@ -729,6 +793,127 @@ supplies a per-request profile to an adapter is unproven until the proof
 of concept. Planned later, not now: a base `Profile` trait (`Identity`,
 `NAME`) shared by all mechanisms once JWT exists; a credential-location
 type richer than `HEADER`.
+
+## Route shape (step 18a design turn, 2026-12-09, option 2 chosen)
+
+Question: once a protected route names a profile type, what does a public
+route put in that slot?
+
+Probed in a scratch crate (not in the repository) against the real
+`ApiKeyAuthProfile`, `verify_api_key` and `authorize_action`, on stable and
+on 1.85.
+
+- **Option 1, one type with placeholders.** `Route<P, A>`; a public route is
+  `Route<NoProfile, NoAction>`; an enum inside still says public or
+  protected.
+- **Option 2, two types.** `PublicRoute` and `ProtectedRoute<P, A>`.
+
+| Case | Option 1 | Option 2 |
+|---|---|---|
+| Right profile, right key | `Ok("merchant_a")` | same |
+| Right profile, wrong key | `Err("rejected")` | same |
+| Wrong profile passed to the route | `E0308`, expected `&MerchantKeys`, found `&AdminKeys` | same |
+| Public route sent through the check | `E0277`, `NoProfile` does not implement `ApiKeyAuthProfile` | `E0308`, expected `&ProtectedRoute<..>`, found `&PublicRoute` |
+| Route declared as a `static` with a `const fn` constructor | works | works |
+
+Both give the compile-time guarantees. Differences:
+
+- Option 1 needs two placeholder types in every public route's type, and
+  the check still has to handle "this route is public" at run time, a case
+  its type already rules out.
+- Option 2 has no placeholders and no such case, so
+  `ApiKeyRequestError::ApiKeyNotAccepted` can be removed.
+- Neither can put all routes in one `Vec`: `Route<MerchantKeys, _>` and
+  `Route<AdminKeys, _>` are different types too. A route listing needs a
+  separate plain description type in either option (step 22).
+- A handler for a protected route receives an `AuthorizedCaller` and a
+  handler for a public route does not, so the adapter needs two
+  registration functions in either option.
+
+Same in both:
+
+- The route holds the profile's type, not a profile value, because
+  Hyperswitch builds its per-tenant state per request
+  (`services/api.rs:201`-`:239`) while routes are declared at start-up. The
+  value is passed to the check.
+- The `Credential::ApiKey` argument goes: the profile trait already says
+  the mechanism. How a route says "API key or JWT" is step 23 and has not
+  been probed; a combined profile type is the expected direction.
+
+Owner's idea (2026-12-09): products have no public route except the health
+check, so provide a ready-made health-check profile and action instead of a
+public route. Checked against Hyperswitch: besides `health`
+(`routes/health.rs:16`, no authentication call at all) at least 17 handlers
+pass `auth::NoAuth`: sign-up, sign-in, forgot password, SSO, e-mail
+verification (`routes/user.rs`), OIDC discovery and JWKS (`routes/oidc.rs`),
+one incoming webhook, the theme version, the feature matrix, and the deep
+health check. So a general public route is needed. Against a "no caller"
+profile: it would have to produce a `VerifiedCaller` without verifying
+anything, and a profile is per caller kind while the reason is per route.
+Kept from the idea: a possible `PublicRoute::health_check(path)` shortcut,
+and an allowlist of public routes checked in the pipeline (step 22), so a
+new public route fails until someone reviews it.
+
+Owner's follow-up (2026-12-09): incoming webhooks should be authenticated,
+not public. Correct, and Hyperswitch does check them, but inside the
+handler's logic, not in the route's declaration:
+
+- `receive_network_token_requestor_incoming_webhook` declares `auth::NoAuth`
+  (`routes/webhooks.rs:190`); the core then compares the `Authorization`
+  header with a configured secret using `==`
+  (`core/webhooks/network_tokenization_incoming.rs:212`-`:219`).
+- Connector webhooks declare `MerchantIdAuth` (`routes/webhooks.rs:40`),
+  which loads the merchant named in the URL and checks no secret
+  (`services/authentication.rs:2469`). The connector's signature is
+  verified later in `core/webhooks/incoming.rs`. If it fails and the
+  connector does not make verification mandatory, the webhook is still
+  processed under a rate limit (`incoming.rs:558`-`:577`).
+
+So with this library a webhook is a protected route with its own profile
+(shared-secret header now; HMAC signature in step 25), not a `PublicRoute`.
+Public stays for routes that cannot have a credential: health, sign-in,
+sign-up, password reset, OIDC discovery and JWKS. Not modelled yet:
+"verification optional, accept under a rate limit"; decide before the
+Hyperswitch proof of concept.
+
+Owner's question (2026-12-09): sign-in takes an id and password, so why is
+it public? In Hyperswitch `user_signin` declares `auth::NoAuth`
+(`routes/user.rs:112`-`:130`); the body is `{ email, password }`
+(`api_models/src/user.rs:27`); the core limits attempts, finds the user and
+checks the password, then returns a token (`core/user.rs:282`). So "public"
+here means "the library checks no credential before the handler", not "no
+check anywhere". Sign-in is where the credential is issued. A password
+mechanism (a password profile making sign-in a protected route) is possible
+later but is a login system: password hashing, attempt limits, two-factor
+steps, issuing tokens. Proposed: out of scope for now, owner to confirm.
+
+Owner's decisions (2026-12-09):
+
+- Public routes carry a kind from a list the library defines, instead of
+  only free text. Start: `HealthCheck`, `SignUp`, `SignIn`, marked `#[non_exhaustive]` so
+  kinds can be added without breaking adopters. The
+  kind is a label, not a check: the library cannot tell that a route marked
+  `HealthCheck` is one. Its value is in step 22, where the pipeline can
+  allow some kinds automatically and require review for the rest.
+- Sign-in gets a password profile after the main steps (step 29). Until
+  then it is a public route of kind `SignIn`.
+- **No `Other` kind (owner, 2026-12-09).** A free-text escape makes any
+  route public for the price of a sentence, which works against the goal.
+  The list is closed: `HealthCheck`, `SignUp`, `SignIn` to start. A service
+  that needs another kind gets it added to this library, so a new kind of
+  public route is a reviewed change here. This replaces "public with a
+  written reason" in the goal: the kind is the reason. Costs accepted:
+  Hyperswitch has public routes outside these three (OIDC discovery, JWKS,
+  password reset, e-mail verification, feature matrix, theme version), so
+  kinds must be added before the proof of concept; name them as general
+  categories, not as one product's routes. Risk to watch: with no escape, a
+  developer may pick the nearest wrong kind; the step-22 listing of every
+  public route with its kind is what lets a reviewer catch that.
+- This builds on option 2, which is taken as chosen.
+
+Recommendation: option 2. Cost: `Route<A>` and `RoutePolicy<A>` in
+`src/route.rs` are replaced, and their tests and doc tests are rewritten.
+How step 19 (authentication-only routes) fits is not designed yet.
 
 ## Adapter shape (discussed 2026-12-08, proposed)
 

@@ -7,7 +7,7 @@ use super::{
     UnverifiedApiKey,
 };
 use crate::action::{authorize_action, AuthorizedCaller, CallerPermissions};
-use crate::route::{Credential, Route, RoutePolicy};
+use crate::route::{Credential, ProtectedRoute};
 
 /// Why a request was stopped before its handler.
 ///
@@ -17,9 +17,9 @@ use crate::route::{Credential, Route, RoutePolicy};
 /// [`Self::ApiKeyNotAccepted`] and a failed storage lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeyRequestError<E> {
-    /// The route's policy does not accept API keys. Either the route is
-    /// public or it accepts other credentials only, so sending the request
-    /// through this check is a mistake in the application's wiring.
+    /// The route's policy does not accept API keys. It accepts other
+    /// credentials only, so sending the request through this check is a
+    /// mistake in the application's wiring.
     ApiKeyNotAccepted,
     /// The request carried no API key.
     MissingKey,
@@ -47,6 +47,10 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 
 /// Runs `route`'s policy for a request that presents an API key.
 ///
+/// Only a [`ProtectedRoute`] can be passed. A
+/// [`PublicRoute`](crate::route::PublicRoute) is a different type, so
+/// sending one through this check does not compile.
+///
 /// `profile` says which kind of caller the route expects, and supplies the
 /// fingerprinter and the storage for that kind. `presented_key` is the raw
 /// text the request sent, or `None` if it sent no key. The key is
@@ -54,7 +58,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyRequestError<E> {
 /// the action the route declares. The returned [`AuthorizedCaller`] is what
 /// a handler for this route should require as an argument.
 pub async fn authorize_api_key_request<P, A>(
-    route: &Route<A>,
+    route: &ProtectedRoute<A>,
     profile: &P,
     presented_key: Option<&str>,
 ) -> Result<AuthorizedCaller<P::Identity, A>, ApiKeyRequestError<<P::Store as ApiKeyStore>::Error>>
@@ -63,15 +67,7 @@ where
     P::Identity: CallerPermissions<Action = A>,
     A: Clone,
 {
-    let RoutePolicy::Protected {
-        credentials,
-        action,
-        ..
-    } = route.policy()
-    else {
-        return Err(ApiKeyRequestError::ApiKeyNotAccepted);
-    };
-    if !credentials.contains(&Credential::ApiKey) {
+    if !route.credentials().contains(&Credential::ApiKey) {
         return Err(ApiKeyRequestError::ApiKeyNotAccepted);
     }
 
@@ -82,7 +78,7 @@ where
         .await
         .map_err(ApiKeyRequestError::Verification)?;
 
-    authorize_action(caller, action.clone()).map_err(|_| ApiKeyRequestError::ActionDenied)
+    authorize_action(caller, route.action().clone()).map_err(|_| ApiKeyRequestError::ActionDenied)
 }
 
 #[cfg(test)]
@@ -169,8 +165,8 @@ mod tests {
         }
     }
 
-    fn read_route() -> Route<Action> {
-        Route::protected(
+    fn read_route() -> ProtectedRoute<Action> {
+        ProtectedRoute::new(
             Method::Get,
             "/payments/{payment_id}",
             Credential::ApiKey,
@@ -179,8 +175,8 @@ mod tests {
         )
     }
 
-    fn refund_route() -> Route<Action> {
-        Route::protected(
+    fn refund_route() -> ProtectedRoute<Action> {
+        ProtectedRoute::new(
             Method::Post,
             "/payments/{payment_id}/refund",
             Credential::ApiKey,
@@ -190,7 +186,7 @@ mod tests {
     }
 
     fn check(
-        route: &Route<Action>,
+        route: &ProtectedRoute<Action>,
         presented_key: Option<&str>,
     ) -> Result<AuthorizedCaller<ReadOnlyMerchant, Action>, ApiKeyRequestError<String>> {
         let merchants = MerchantKeys {
@@ -238,14 +234,5 @@ mod tests {
         let error = check(&refund_route(), Some("dev_abc")).unwrap_err();
 
         assert_eq!(error, ApiKeyRequestError::ActionDenied);
-    }
-
-    #[test]
-    fn a_public_route_does_not_go_through_the_api_key_check() {
-        let health = Route::public(Method::Get, "/health", "liveness probe");
-
-        let error = check(&health, Some("dev_abc")).unwrap_err();
-
-        assert_eq!(error, ApiKeyRequestError::ApiKeyNotAccepted);
     }
 }
