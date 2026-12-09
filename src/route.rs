@@ -1,19 +1,25 @@
 //! Describing a route together with its security policy.
 //!
-//! There are two kinds of route, and each has its own type:
+//! There are three kinds of route, and each has its own type:
 //!
-//! - A [`ProtectedRoute`] requires a credential. Its type names the profile,
-//!   which is the kind of caller it accepts, and its value names the action
-//!   and the kind of resource. The request checks accept only this type.
+//! - A [`ProtectedRoute`] requires a credential and a permission. Its type
+//!   names the profile, which is the kind of caller it accepts, and its value
+//!   names the action and the kind of resource. The check that gives an
+//!   [`AuthorizedCaller`](crate::action::AuthorizedCaller) accepts only this
+//!   type.
+//! - An [`AuthenticatedRoute`] requires a credential and nothing more. Its
+//!   type names the profile. It declares no action and no resource.
 //! - A [`PublicRoute`] requires no credential. It must say which
 //!   [`PublicRouteKind`] it is.
 //!
 //! Each can only be created through its `new` function, which requires the
-//! whole policy. A web-framework adapter that registers only these two types
-//! therefore cannot expose a route whose policy nobody wrote down.
+//! whole policy. A web-framework adapter that registers only these three
+//! types therefore cannot expose a route whose policy nobody wrote down.
 //!
 //! ```
-//! use secure_api::route::{Method, ProtectedRoute, PublicRoute, PublicRouteKind};
+//! use secure_api::route::{
+//!     AuthenticatedRoute, Method, ProtectedRoute, PublicRoute, PublicRouteKind,
+//! };
 //!
 //! enum Action {
 //!     ReadPayment,
@@ -29,9 +35,12 @@
 //!     Action::ReadPayment,
 //!     "payment",
 //! );
+//! let own_account: AuthenticatedRoute<MerchantKeys> =
+//!     AuthenticatedRoute::new(Method::Get, "/account");
 //! let health = PublicRoute::new(Method::Get, "/health", PublicRouteKind::HealthCheck);
 //!
 //! assert_eq!(read_payment.resource(), "payment");
+//! assert_eq!(own_account.path(), "/account");
 //! assert_eq!(health.kind(), PublicRouteKind::HealthCheck);
 //! ```
 //!
@@ -142,6 +151,42 @@ impl<P, A> ProtectedRoute<P, A> {
     }
 }
 
+/// A route that requires a credential and nothing more.
+///
+/// `P` is the profile, as in [`ProtectedRoute`]. The route declares no
+/// action and no resource, so no permission is checked for it: every caller
+/// of kind `P` with a valid credential may call it. Use it where that is the
+/// whole rule, such as a route that returns the caller's own account.
+pub struct AuthenticatedRoute<P> {
+    method: Method,
+    path: &'static str,
+    profile: PhantomData<fn() -> P>,
+}
+
+impl<P> AuthenticatedRoute<P> {
+    /// Describes a route that requires the credential of profile `P`.
+    ///
+    /// No argument mentions `P`, so write it in the route's type, as in
+    /// `let route: AuthenticatedRoute<MerchantKeys> = AuthenticatedRoute::new(..)`.
+    pub fn new(method: Method, path: &'static str) -> Self {
+        Self {
+            method,
+            path,
+            profile: PhantomData,
+        }
+    }
+
+    /// The route's HTTP method.
+    pub fn method(&self) -> Method {
+        self.method
+    }
+
+    /// The route's path pattern, such as `/account`.
+    pub fn path(&self) -> &'static str {
+        self.path
+    }
+}
+
 /// Why a route may be called without a credential.
 ///
 /// The list is fixed by this crate on purpose. No kind takes free text, so
@@ -220,6 +265,15 @@ mod tests {
         assert_eq!(route.path(), "/payments/{payment_id}");
         assert_eq!(route.action(), &Action::ReadPayment);
         assert_eq!(route.resource(), "payment");
+    }
+
+    #[test]
+    fn an_authenticated_route_records_its_method_and_path() {
+        let route: AuthenticatedRoute<MerchantKeys> =
+            AuthenticatedRoute::new(Method::Get, "/account");
+
+        assert_eq!(route.method(), Method::Get);
+        assert_eq!(route.path(), "/account");
     }
 
     #[test]

@@ -59,7 +59,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 18d). All of it is in the core crate, for API keys:
+Done (steps 1 to 19a). All of it is in the core crate, for API keys:
 
 | Part | What exists |
 |---|---|
@@ -71,10 +71,10 @@ Done (steps 1 to 18d). All of it is in the core crate, for API keys:
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
-| Routes | `ProtectedRoute<P, A>`, `PublicRoute`, `PublicRouteKind`, `Method` |
-| Whole check | `authorize_api_key_request(route, profile, key)` returns an `AuthorizedCaller` |
+| Routes | `ProtectedRoute<P, A>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
+| Whole check | `authorize_api_key_request(route, profile, key)` returns an `AuthorizedCaller`. No check accepts an `AuthenticatedRoute` yet (step 19b) |
 
-Tests: 46 unit + 14 doc with all features (stable and 1.85); 40 unit + 14 doc
+Tests: 47 unit + 14 doc with all features (stable and 1.85); 41 unit + 14 doc
 without features. Nine of the doc tests are `compile_fail` tests that pin the
 compile-time guarantees.
 
@@ -86,7 +86,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | # | Step | Status |
 |---|---|---|
 | | **A. Finish the core for API keys** | |
-| 19 | Authentication-only routes: a policy with no action or resource, giving a `VerifiedCaller`. Starts with a short design look at how it fits the two route types | Next |
+| 19a | Authentication-only routes, the type: `AuthenticatedRoute<P>` | Done |
+| 19b | Authentication-only routes, the check: `authenticate_api_key_request` gives a `VerifiedCaller`; split the error type so the authentication errors have no `ActionDenied`; `compile_fail` tests for each route type sent through the other's check | Next |
 | 20 | Credential status (`Active`, `Revoked`) on `ApiKeyRecord`, decided by the library | Planned |
 | | **B. Actix Web adapter** | |
 | 21 | Cargo workspace and the adapter crate `secure-api-actix`: one registration call takes method, path, policy and handler; the library runs the check before the handler | Planned |
@@ -162,9 +163,18 @@ Profile:
 
 Routes:
 
-- **Two route types.** `ProtectedRoute<P, A>` and `PublicRoute`. The check
-  accepts only `ProtectedRoute`, so sending a public route through it is a
-  compile error.
+- **One type per kind of route.** `ProtectedRoute<P, A>` (credential,
+  action, resource), `AuthenticatedRoute<P>` (credential only) and
+  `PublicRoute`. Each check accepts only its own type, so sending a route
+  through the wrong check is a compile error. Reason for a third type over
+  a `ProtectedRoute` with a placeholder action: the handler's caller type
+  (`VerifiedCaller` or `AuthorizedCaller`) is then fixed by the route's
+  type, with no placeholder and no run-time case.
+- **An `AuthenticatedRoute` states no reason.** It means "any caller of this
+  kind", and the library checks no permission for it. Real services need it
+  (Hyperswitch: `DashboardNoPermissionAuth`, 26 uses under `routes/`). The
+  route listing (step 22) must show these routes apart from protected ones,
+  so a reviewer sees every route that skips the action check.
 - **Public routes carry a kind from a closed list.** `PublicRouteKind {
   HealthCheck, SignUp, SignIn }`, `#[non_exhaustive]`. There is no `Other`
   and no free text: a new kind of public route is a reviewed change to this
@@ -247,7 +257,7 @@ src/lib.rs               crate root: module list only
 src/caller.rs            VerifiedCaller
 src/action.rs            CallerPermissions, authorize_action, AuthorizedCaller
 src/resource.rs          ResourceStore, load_resource, ResourceAccessError
-src/route.rs             ProtectedRoute, PublicRoute, PublicRouteKind, Method
+src/route.rs             ProtectedRoute, AuthenticatedRoute, PublicRoute, PublicRouteKind, Method
 src/ids.rs               identifier types (see open questions)
 src/test_support.rs      helpers shared by unit tests (test builds only)
 src/api_key.rs           child module list and re-exports only
