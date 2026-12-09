@@ -104,7 +104,7 @@ Hyperswitch routes starts only after that (owner's decision).
 | 28 | Password sign-in as a profile, so sign-in stops being a public route | Planned |
 | | **D. Hardening** | |
 | 29 | Tests for tampered, stale, revoked and ambiguous requests across all mechanisms | Planned |
-| 30 | Project hygiene: `README.md`, licence, CI on both toolchains, `missing_docs` lint | Planned |
+| 30 | Project hygiene: licence (owner chooses), CI on both toolchains, `missing_docs` lint (no item lacks docs as of 2026-12-09), compile the README's code in tests. `README.md` itself was written on 2026-12-09 | Planned |
 | | **E. After the framework is complete** | |
 | | Migrate Hyperswitch, starting with `GET /payments/{payment_id}` | Deferred |
 
@@ -268,6 +268,9 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
   it.
 - `CredentialStatus` has two states. A reversible "disabled" is reported as
   `Revoked` until an adopter needs logs to tell them apart.
+- The README's Rust blocks are not compiled by `cargo test`. They were
+  joined into one scratch program and run by hand on 2026-12-09. Re-check
+  them when a public name changes (step 30 automates this).
 - The key's memory is not wiped on drop (would need `zeroize`).
 - `src/ids.rs` (`MerchantId`, `PaymentId`, `ProfileId`) is Hyperswitch
   vocabulary the core no longer uses outside tests. Move it to the
@@ -280,6 +283,7 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
 
 ```
 Cargo.toml               package settings and lint levels
+README.md                what the crate is, quick start, status
 docs/PLAN.md             this file
 src/lib.rs               crate root: module list only
 src/caller.rs            VerifiedCaller

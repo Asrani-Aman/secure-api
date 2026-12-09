@@ -3,6 +3,9 @@ name = "secure-api"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
+description = "Framework-independent API authentication and authorization, checked at compile time"
+repository = "https://github.com/Asrani-Aman/secure-api"
+readme = "README.md"
 
 [dependencies]
 blake3 = { version = "1.8.2", default-features = false, optional = true }
