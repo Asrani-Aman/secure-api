@@ -110,6 +110,17 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyAuthenticationErr
 ///     authenticate_api_key_request(&own_account_route(), keys, presented_key).await
 /// }
 /// ```
+///
+/// # What does not compile
+///
+/// - Passing an [`AuthorizedRoute`](crate::route::AuthorizedRoute). It
+///   declares an action, and this function checks none, so the route cannot
+///   be sent here to skip its action check.
+/// - Checking a route with a profile other than the one the route's type
+///   names, even when the two profiles share their storage type and their
+///   identity type.
+///
+/// Each rule has a test in `src/api_key/compile_fail_tests.rs`.
 pub async fn authenticate_api_key_request<P>(
     _route: &AuthenticatedRoute<P>,
     profile: &P,

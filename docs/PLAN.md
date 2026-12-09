@@ -59,7 +59,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 19c). All of it is in the core crate, for API keys:
+Done (steps 1 to 19d). All of it is in the core crate, for API keys:
 
 | Part | What exists |
 |---|---|
@@ -74,9 +74,9 @@ Done (steps 1 to 19c). All of it is in the core crate, for API keys:
 | Routes | `AuthorizedRoute<P, A>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 
-Tests: 51 unit + 15 doc with all features (stable and 1.85); 45 unit + 15 doc
-without features. Nine of the doc tests are `compile_fail` tests that pin the
-compile-time guarantees.
+Tests: 51 unit + 18 doc with all features (stable and 1.85); 45 unit + 18 doc
+without features. Twelve of the doc tests are `compile_fail` tests that pin
+the compile-time guarantees.
 
 ## Next steps
 
@@ -89,7 +89,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 19a | Authentication-only routes, the type: `AuthenticatedRoute<P>`; `ProtectedRoute` renamed `AuthorizedRoute` | Done |
 | 19b | Authentication-only routes, the check: `authenticate_api_key_request` gives a `VerifiedCaller`; its own error type `ApiKeyAuthenticationError`, with no `ActionDenied` | Done |
 | 19c | `authorize_api_key_request` is built on the authentication step: one shared private function `authenticate_presented_key`; its error, renamed `ApiKeyAuthorizationError`, is `Authentication(ApiKeyAuthenticationError)` or `ActionDenied` | Done |
-| 19d | `compile_fail` tests for each route type sent through the other's check; the four old copies of the test stand-ins use `src/test_support.rs` | Next |
+| 19d | `compile_fail` tests: each route type sent through the other's check, and the wrong profile through `authenticate_api_key_request`; the five long ones moved to `src/api_key/compile_fail_tests.rs` | Done |
+| 19e | Optional cleanup, owner to decide: delete the exact copies of the test stand-ins (all three in `profile.rs`; the fingerprinter in `fingerprint.rs`, `verify.rs`, `authorize.rs`) and use `src/test_support.rs`. The stores in `verify.rs` and `authorize.rs` differ and stay | Next |
 | 20 | Credential status (`Active`, `Revoked`) on `ApiKeyRecord`, decided by the library | Planned |
 | | **B. Actix Web adapter** | |
 | 21 | Cargo workspace and the adapter crate `secure-api-actix`: one registration call takes method, path, policy and handler; the library runs the check before the handler | Planned |
@@ -220,6 +221,11 @@ Dependencies and tests:
   passes on any error, each one was also compiled in a scratch crate to read
   the real error code. `trybuild` was rejected: its saved compiler messages
   differ between the two toolchains we test on.
+- **`compile_fail` tests that need a long setup live in their own file**,
+  `src/api_key/compile_fail_tests.rs` (a private module with docs only).
+  Reason (owner, 2026-12-09): the repeated setup made `authorize.rs` and
+  `authenticate.rs` too long to read. The function docs list the rules in
+  words. Short `compile_fail` examples stay next to the item they describe.
 
 Proposed by the assistant, waiting for the owner's yes at the step named:
 
@@ -255,12 +261,9 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
 - `src/ids.rs` (`MerchantId`, `PaymentId`, `ProfileId`) is Hyperswitch
   vocabulary the core no longer uses outside tests. Move it to the
   Hyperswitch adapter or delete it.
-- The cross-route compile errors (an `AuthenticatedRoute` through the
-  authorize check, and the reverse) were checked by hand in a scratch crate.
-  No test pins them until step 19d.
 - The stand-in fingerprinter, store and profile now live in
-  `src/test_support.rs`, but four older test modules still carry their own
-  copies (step 19d).
+  `src/test_support.rs`, but four older test modules still carry exact
+  copies of some of them, about 75 lines (step 19e, optional).
 
 ## Layout
 
@@ -282,6 +285,7 @@ src/api_key/profile.rs       ApiKeyAuthProfile
 src/api_key/verify.rs        verify_api_key, ApiKeyVerificationError
 src/api_key/authenticate.rs  authenticate_api_key_request, ApiKeyAuthenticationError, authenticate_presented_key (private)
 src/api_key/authorize.rs     authorize_api_key_request, ApiKeyAuthorizationError
+src/api_key/compile_fail_tests.rs   no code: compile_fail doc tests for the two request checks
 src/api_key/blake3_fingerprint.rs   Blake3Fingerprinter (feature `blake3`)
 ```
 

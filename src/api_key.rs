@@ -13,6 +13,7 @@ mod authenticate;
 mod authorize;
 #[cfg(feature = "blake3")]
 mod blake3_fingerprint;
+mod compile_fail_tests;
 mod fingerprint;
 mod key;
 mod profile;
