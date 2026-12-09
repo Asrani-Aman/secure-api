@@ -8,6 +8,7 @@ use crate::api_key::{
     ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter, ApiKeyRecord, ApiKeyStore, Expiry,
     UnverifiedApiKey,
 };
+use crate::credential::CredentialStatus;
 
 /// Runs a future that finishes without waiting, and returns its output.
 pub(crate) fn run_ready<F: Future>(future: F) -> F::Output {
@@ -45,6 +46,7 @@ impl ApiKeyStore for OneKeyStore {
             Ok(Some(ApiKeyRecord {
                 identity: "merchant_a".to_owned(),
                 expiry: Expiry::Never,
+                status: CredentialStatus::Active,
             }))
         } else {
             Ok(None)

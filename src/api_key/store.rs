@@ -4,11 +4,12 @@ use std::future::Future;
 use std::time::SystemTime;
 
 use super::ApiKeyFingerprint;
+use crate::credential::CredentialStatus;
 
 /// When an API key stops being valid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expiry {
-    /// The key stays valid until it is removed from storage.
+    /// The key has no expiry time.
     Never,
     /// The key is valid before this moment and invalid from it onwards.
     At(SystemTime),
@@ -21,6 +22,9 @@ pub struct ApiKeyRecord<I> {
     pub identity: I,
     /// When the key stops being valid.
     pub expiry: Expiry,
+    /// Whether the key may still be used. Storage that deletes revoked keys
+    /// writes [`CredentialStatus::Active`] here.
+    pub status: CredentialStatus,
 }
 
 /// Finds API-key records in the application's storage.
@@ -38,7 +42,10 @@ pub trait ApiKeyStore {
     ///
     /// Returns `Ok(None)` when no key has that fingerprint, and `Err` only
     /// when the lookup itself failed, for example because the database is
-    /// unreachable. An implementation can write this as an `async fn`.
+    /// unreachable. A key that is stored but expired or revoked is returned
+    /// like any other: the record says so, and
+    /// [`verify_api_key`](super::verify_api_key) rejects it. An
+    /// implementation can write this as an `async fn`.
     fn find(
         &self,
         fingerprint: &ApiKeyFingerprint,
@@ -68,6 +75,7 @@ mod tests {
                 Ok(Some(ApiKeyRecord {
                     identity: self.merchant_name.clone(),
                     expiry: Expiry::Never,
+                    status: CredentialStatus::Active,
                 }))
             } else {
                 Ok(None)
@@ -108,6 +116,7 @@ mod tests {
             Ok(Some(ApiKeyRecord {
                 identity: "merchant_a".to_owned(),
                 expiry: Expiry::Never,
+                status: CredentialStatus::Active,
             }))
         );
     }

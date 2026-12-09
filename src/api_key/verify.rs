@@ -5,16 +5,20 @@ use std::time::SystemTime;
 
 use super::{ApiKeyFingerprinter, ApiKeyStore, Expiry, UnverifiedApiKey};
 use crate::caller::VerifiedCaller;
+use crate::credential::CredentialStatus;
 
 /// Why an API key was not accepted.
 ///
 /// `E` is the storage's error type. Tell the caller of the API no more than
-/// "unauthorized" for [`Self::UnknownKey`] and [`Self::Expired`]; the
-/// difference between them is for the application's own logs.
+/// "unauthorized" for [`Self::UnknownKey`], [`Self::Revoked`] and
+/// [`Self::Expired`]; the difference between them is for the application's
+/// own logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeyVerificationError<E> {
     /// No stored key has this key's fingerprint.
     UnknownKey,
+    /// The key exists but its storage reports it as revoked.
+    Revoked,
     /// The key exists but its expiry time has been reached.
     Expired,
     /// The storage lookup failed, so the key could not be checked.
@@ -25,6 +29,7 @@ impl<E: fmt::Display> fmt::Display for ApiKeyVerificationError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownKey => write!(f, "API key is not known"),
+            Self::Revoked => write!(f, "API key has been revoked"),
             Self::Expired => write!(f, "API key has expired"),
             Self::Store(error) => write!(f, "API key lookup failed: {error}"),
         }
@@ -35,9 +40,10 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyVerificationError
 
 /// Verifies `key` and returns the caller it belongs to.
 ///
-/// The key is fingerprinted, its record is looked up in `store`, and its
-/// expiry is compared with the current time. This is the only way to obtain a
-/// [`VerifiedCaller`] from an API key.
+/// The key is fingerprinted and its record is looked up in `store`. The
+/// record's status must be active, and its expiry is compared with the
+/// current time. This is the only way to obtain a [`VerifiedCaller`] from an
+/// API key.
 pub async fn verify_api_key<F, S>(
     key: &UnverifiedApiKey,
     fingerprinter: &F,
@@ -70,6 +76,11 @@ where
         .map_err(ApiKeyVerificationError::Store)?
         .ok_or(ApiKeyVerificationError::UnknownKey)?;
 
+    match record.status {
+        CredentialStatus::Active => {}
+        CredentialStatus::Revoked => return Err(ApiKeyVerificationError::Revoked),
+    }
+
     match record.expiry {
         Expiry::Never => {}
         Expiry::At(expires_at) => {
@@ -93,6 +104,7 @@ mod tests {
     /// Stand-in storage holding the key `dev_abc`, owned by `merchant_a`.
     struct OneKeyStore {
         expiry: Expiry,
+        status: CredentialStatus,
     }
 
     impl ApiKeyStore for OneKeyStore {
@@ -107,6 +119,7 @@ mod tests {
                 Ok(Some(ApiKeyRecord {
                     identity: "merchant_a".to_owned(),
                     expiry: self.expiry.clone(),
+                    status: self.status,
                 }))
             } else {
                 Ok(None)
@@ -142,6 +155,7 @@ mod tests {
     fn a_stored_key_gives_the_caller_it_belongs_to() {
         let store = OneKeyStore {
             expiry: Expiry::Never,
+            status: CredentialStatus::Active,
         };
 
         let caller = run_ready(verify_api_key_at(
@@ -159,6 +173,7 @@ mod tests {
     fn a_key_that_is_not_stored_is_rejected() {
         let store = OneKeyStore {
             expiry: Expiry::Never,
+            status: CredentialStatus::Active,
         };
 
         let error = run_ready(verify_api_key_at(
@@ -176,6 +191,7 @@ mod tests {
     fn a_key_is_valid_before_its_expiry_and_rejected_from_it_onwards() {
         let store = OneKeyStore {
             expiry: Expiry::At(noon()),
+            status: CredentialStatus::Active,
         };
         let one_second = Duration::from_secs(1);
         let verify_at = |now| {
@@ -199,6 +215,31 @@ mod tests {
     }
 
     #[test]
+    fn a_revoked_key_is_rejected_whether_or_not_it_has_expired() {
+        let verify_revoked = |expiry| {
+            let store = OneKeyStore {
+                expiry,
+                status: CredentialStatus::Revoked,
+            };
+            run_ready(verify_api_key_at(
+                &key("dev_abc"),
+                &ReversingFingerprinter,
+                &store,
+                noon(),
+            ))
+        };
+
+        assert_eq!(
+            verify_revoked(Expiry::Never).unwrap_err(),
+            ApiKeyVerificationError::Revoked
+        );
+        assert_eq!(
+            verify_revoked(Expiry::At(SystemTime::UNIX_EPOCH)).unwrap_err(),
+            ApiKeyVerificationError::Revoked
+        );
+    }
+
+    #[test]
     fn a_failed_lookup_is_reported_as_a_storage_error() {
         let error = run_ready(verify_api_key_at(
             &key("dev_abc"),
@@ -218,9 +259,11 @@ mod tests {
     fn the_public_function_uses_the_real_clock() {
         let long_expired = OneKeyStore {
             expiry: Expiry::At(SystemTime::UNIX_EPOCH),
+            status: CredentialStatus::Active,
         };
         let never_expires = OneKeyStore {
             expiry: Expiry::Never,
+            status: CredentialStatus::Active,
         };
 
         let expired = run_ready(verify_api_key(

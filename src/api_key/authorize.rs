@@ -193,6 +193,7 @@ mod tests {
     use crate::api_key::{
         ApiKeyError, ApiKeyFingerprint, ApiKeyRecord, ApiKeyVerificationError, Expiry,
     };
+    use crate::credential::CredentialStatus;
     use crate::route::Method;
     use crate::test_support::{run_ready, ReversingFingerprinter};
 
@@ -233,6 +234,7 @@ mod tests {
                         name: "merchant_a".to_owned(),
                     },
                     expiry: Expiry::Never,
+                    status: CredentialStatus::Active,
                 }))
             } else {
                 Ok(None)

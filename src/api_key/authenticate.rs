@@ -13,8 +13,8 @@ use crate::route::AuthenticatedRoute;
 /// Why a request was not authenticated.
 ///
 /// `E` is the storage's error type. Suggested HTTP answers: `401` for
-/// [`Self::MissingKey`], [`Self::MalformedKey`] and a key that is unknown or
-/// expired; `500` for a failed storage lookup.
+/// [`Self::MissingKey`], [`Self::MalformedKey`] and a key that is unknown,
+/// revoked or expired; `500` for a failed storage lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeyAuthenticationError<E> {
     /// The request carried no API key.

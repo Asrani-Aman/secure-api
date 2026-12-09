@@ -59,14 +59,14 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 19e). All of it is in the core crate, for API keys:
+Done (steps 1 to 20). All of it is in the core crate, for API keys:
 
 | Part | What exists |
 |---|---|
 | Crate | Edition 2021, minimum Rust 1.85, no dependencies by default, `unsafe` forbidden |
 | Unverified input | `UnverifiedApiKey`: shape-checked, no `Clone`, redacted `Debug` |
 | Fingerprint | `ApiKeyFingerprinter` trait; `Blake3Fingerprinter` behind the `blake3` feature |
-| Storage lookup | `ApiKeyStore` trait (async), `ApiKeyRecord`, `Expiry` |
+| Storage lookup | `ApiKeyStore` trait (async), `ApiKeyRecord` (identity, expiry, status), `Expiry`, `CredentialStatus` |
 | Verification | `verify_api_key`: the only code that creates a `VerifiedCaller<I>` |
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
@@ -74,7 +74,7 @@ Done (steps 1 to 19e). All of it is in the core crate, for API keys:
 | Routes | `AuthorizedRoute<P, A>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 
-Tests: 51 unit + 18 doc with all features (stable and 1.85); 45 unit + 18 doc
+Tests: 52 unit + 18 doc with all features (stable and 1.85); 46 unit + 18 doc
 without features. Twelve of the doc tests are `compile_fail` tests that pin
 the compile-time guarantees.
 
@@ -91,9 +91,9 @@ Hyperswitch routes starts only after that (owner's decision).
 | 19c | `authorize_api_key_request` is built on the authentication step: one shared private function `authenticate_presented_key`; its error, renamed `ApiKeyAuthorizationError`, is `Authentication(ApiKeyAuthenticationError)` or `ActionDenied` | Done |
 | 19d | `compile_fail` tests: each route type sent through the other's check, and the wrong profile through `authenticate_api_key_request`; the five long ones moved to `src/api_key/compile_fail_tests.rs` | Done |
 | 19e | Exact copies of the test stand-ins deleted (all three in `profile.rs`; the fingerprinter in `fingerprint.rs`, `verify.rs`, `authorize.rs`); those tests use `src/test_support.rs` | Done |
-| 20 | Credential status (`Active`, `Revoked`) on `ApiKeyRecord`, decided by the library | Next |
+| 20 | Credential status: `CredentialStatus { Active, Revoked }` on `ApiKeyRecord`; `verify_api_key` rejects a revoked key with `ApiKeyVerificationError::Revoked` | Done |
 | | **B. Actix Web adapter** | |
-| 21 | Cargo workspace and the adapter crate `secure-api-actix`: one registration call takes method, path, policy and handler; the library runs the check before the handler | Planned |
+| 21 | Cargo workspace and the adapter crate `secure-api-actix`: one registration call takes method, path, policy and handler; the library runs the check before the handler | Next |
 | 22 | Route listing (every route with its policy; public routes by kind) and start-up validation | Planned |
 | 23 | Check that nothing is served outside the adapter (lint or pipeline stage) | Planned |
 | | **C. More mechanisms** (each starts with a study turn) | |
@@ -145,6 +145,13 @@ API key:
   cannot be mistaken for a wrong key.
 - **`Expiry` is an enum (`Never`, `At`), not an `Option`.** A key is expired
   at or after its expiry time.
+- **The record carries a status and the library decides (owner's yes,
+  2026-12-09).** `CredentialStatus { Active, Revoked }`, `#[non_exhaustive]`,
+  in `src/credential.rs` so later mechanisms can share it. The store reports
+  the status; `verify_api_key` rejects `Revoked`, before it looks at expiry.
+  Reason: both ways of revoking are common. A store that deletes revoked
+  rows writes `Active` (one line); a store that keeps them passes its column
+  on and cannot leave the question unanswered.
 - **The action check is synchronous.** Whatever it needs is loaded into the
   identity during verification.
 - **The resource check runs twice.** The application's `find` must be scoped
@@ -229,7 +236,6 @@ Dependencies and tests:
 
 Proposed by the assistant, waiting for the owner's yes at the step named:
 
-- Credential status lives on the record and the library decides (step 20).
 - "Nothing is served outside the adapter" is checked in a pipeline stage,
   not only by a lint the service team can remove (step 23).
 - A request with zero or more than one credential is rejected; no falling
@@ -257,6 +263,11 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
 - Lookup by fingerprint assumes a repeatable hash. A service that stores
   salted hashes (bcrypt, Argon2) needs a lookup by key id instead. Not
   built.
+- The library trusts the status a store reports. A store that keeps
+  revoked rows and still writes `Active` is wrong, and only review catches
+  it.
+- `CredentialStatus` has two states. A reversible "disabled" is reported as
+  `Revoked` until an adopter needs logs to tell them apart.
 - The key's memory is not wiped on drop (would need `zeroize`).
 - `src/ids.rs` (`MerchantId`, `PaymentId`, `ProfileId`) is Hyperswitch
   vocabulary the core no longer uses outside tests. Move it to the
@@ -272,6 +283,7 @@ Cargo.toml               package settings and lint levels
 docs/PLAN.md             this file
 src/lib.rs               crate root: module list only
 src/caller.rs            VerifiedCaller
+src/credential.rs        CredentialStatus
 src/action.rs            CallerPermissions, authorize_action, AuthorizedCaller
 src/resource.rs          ResourceStore, load_resource, ResourceAccessError
 src/route.rs             AuthorizedRoute, AuthenticatedRoute, PublicRoute, PublicRouteKind, Method
