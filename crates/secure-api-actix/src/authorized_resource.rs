@@ -37,7 +37,8 @@ impl Routes {
     ///
     /// `store` must be a value of the storage that the route's type names,
     /// and that storage must be for the profile's identity type. Anything
-    /// else is a compile error.
+    /// else is a compile error. A value of another storage has a test in
+    /// `src/compile_fail_tests.rs`.
     pub fn authorized_resource<P, A, S, F, Args, Fut, R>(
         self,
         route: AuthorizedResourceRoute<P, A, S>,

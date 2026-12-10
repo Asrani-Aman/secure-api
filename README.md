@@ -13,14 +13,14 @@ proves the checks passed. Code that skips a check does not compile.
 
 > [!WARNING]
 > Early development. API keys work end to end in the core library. The
-> Actix Web adapter serves all three kinds of route. The other credential
+> Actix Web adapter serves all four kinds of route. The other credential
 > types are not built yet. See [Status](#status).
 
 ## Contents
 
 - [The idea](#the-idea)
 - [Who writes what](#who-writes-what)
-- [Three kinds of route](#three-kinds-of-route)
+- [Four kinds of route](#four-kinds-of-route)
 - [Quick start](#quick-start)
 - [With Actix Web](#with-actix-web)
 - [What the compiler rejects](#what-the-compiler-rejects)
@@ -67,17 +67,24 @@ and what the answers mean.
 | `ResourceStore`: load a resource for a caller | Loads it only for an authorized caller, then re-checks its owner |
 | `ApiKeyAuthProfile`: groups the hasher and the store for one kind of caller | Runs the same sequence for every route |
 
-## Three kinds of route
+## Four kinds of route
 
 | Route type | The route declares | Check | The handler gets | Added to Actix Web with |
 |---|---|---|---|---|
 | `AuthorizedRoute<P, A>` | A profile and an action | `authorize_api_key_request` | `AuthorizedCaller` | `Routes::authorized` |
+| `AuthorizedResourceRoute<P, A, S>` | A profile, an action and the storage of one resource | `authorize_api_key_request`, then `load_resource` | `AuthorizedCaller` and the resource | `Routes::authorized_resource` |
 | `AuthenticatedRoute<P>` | A profile only: any caller of that kind | `authenticate_api_key_request` | `VerifiedCaller` | `Routes::authenticated` |
 | `PublicRoute` | A kind: `HealthCheck`, `SignUp` or `SignIn` | None | Nothing | `Routes::public` |
 
 `P` is the profile: the kind of caller the route accepts, for example
-merchants or administrators. A public route must name its kind from that
-fixed list. There is no "other".
+merchants or administrators. `S` is the storage that one kind of resource is
+loaded from, for example payments. A public route must name its kind from
+that fixed list. There is no "other".
+
+Use `AuthorizedResourceRoute` for every route whose path names a stored
+resource, such as `/payments/{payment_id}`. The library cannot tell from a
+path that the check is needed: on a plain `AuthorizedRoute` nothing checks
+whose payment it is.
 
 ## Quick start
 
@@ -100,7 +107,8 @@ use secure_api::api_key::{
     ApiKeyRecord, ApiKeyStore, Blake3Fingerprinter, Expiry,
 };
 use secure_api::credential::CredentialStatus;
-use secure_api::route::{AuthorizedRoute, Method};
+use secure_api::resource::{load_resource, ResourceAccessError, ResourceStore};
+use secure_api::route::{AuthorizedResourceRoute, Method};
 ```
 
 </details>
@@ -189,16 +197,58 @@ impl ApiKeyAuthProfile for MerchantKeys {
 }
 ```
 
-**4. Declare each route's policy.** The route's type names the profile it
-accepts.
+**4. Tell the library how to load a payment.** `find` asks storage for the
+caller's own payment only. The library then runs `is_in_scope` on whatever
+`find` returned, so a query that forgets the merchant filter still does not
+hand out another merchant's payment.
 
 ```rust
-fn read_payment_route() -> AuthorizedRoute<MerchantKeys, Action> {
-    AuthorizedRoute::new(Method::Get, "/payments/{payment_id}", Action::ReadPayment)
+#[derive(Clone, Copy, PartialEq)]
+struct PaymentId(u64);
+
+#[derive(Clone)]
+struct Payment {
+    id: PaymentId,
+    merchant_id: String,
 }
 
-fn refund_payment_route() -> AuthorizedRoute<MerchantKeys, Action> {
-    AuthorizedRoute::new(
+struct PaymentTable {
+    payments: Vec<Payment>,
+}
+
+impl ResourceStore for PaymentTable {
+    type Identity = Merchant;
+    type Id = PaymentId;
+    type Resource = Payment;
+    type Error = String;
+
+    async fn find(&self, merchant: &Merchant, id: &PaymentId) -> Result<Option<Payment>, String> {
+        let found = self
+            .payments
+            .iter()
+            .find(|payment| payment.id == *id && payment.merchant_id == merchant.id);
+
+        Ok(found.cloned())
+    }
+
+    fn is_in_scope(&self, merchant: &Merchant, payment: &Payment) -> bool {
+        payment.merchant_id == merchant.id
+    }
+}
+```
+
+**5. Declare each route's policy.** The route's type names the profile it
+accepts and the storage its resource is loaded from.
+
+```rust
+type PaymentRoute = AuthorizedResourceRoute<MerchantKeys, Action, PaymentTable>;
+
+fn read_payment_route() -> PaymentRoute {
+    AuthorizedResourceRoute::new(Method::Get, "/payments/{payment_id}", Action::ReadPayment)
+}
+
+fn refund_payment_route() -> PaymentRoute {
+    AuthorizedResourceRoute::new(
         Method::Post,
         "/payments/{payment_id}/refund",
         Action::RefundPayment,
@@ -206,31 +256,56 @@ fn refund_payment_route() -> AuthorizedRoute<MerchantKeys, Action> {
 }
 ```
 
-**5. Check the request before the handler's work.** This is the check
+A route that names no stored resource, such as `GET /payments`, is an
+`AuthorizedRoute<MerchantKeys, Action>` instead. Its `new` takes the same
+arguments.
+
+**6. Run the checks before the handler's work.** These are the checks
 called by hand, for a service on any web framework. With Actix Web the
-adapter calls it for you: see [With Actix Web](#with-actix-web).
+adapter calls them for you: see [With Actix Web](#with-actix-web).
 
 ```rust
+enum Refused {
+    Caller(ApiKeyAuthorizationError<String>),
+    Payment(ResourceAccessError<String>),
+}
+
 async fn read_payment(
     keys: &MerchantKeys,
+    payments: &PaymentTable,
     api_key_header: Option<&str>,
-) -> Result<String, ApiKeyAuthorizationError<String>> {
-    let caller = authorize_api_key_request(&read_payment_route(), keys, api_key_header).await?;
+    payment_id: PaymentId,
+) -> Result<String, Refused> {
+    let route = read_payment_route();
 
-    // Reached only with a valid key whose merchant may read payments.
-    let merchant = caller.caller().identity();
-    Ok(format!("payments of {}", merchant.id))
+    let caller = authorize_api_key_request(route.authorization(), keys, api_key_header)
+        .await
+        .map_err(Refused::Caller)?;
+    let payment = load_resource(&caller, &payment_id, payments)
+        .await
+        .map_err(Refused::Payment)?;
+
+    // Reached only with a valid key, whose merchant may read payments and
+    // owns this payment.
+    Ok(format!(
+        "payment {} of {}",
+        payment.id.0, payment.merchant_id
+    ))
 }
 ```
 
-With these five pieces:
+`load_resource` takes the `AuthorizedCaller`, so the payment cannot be loaded
+before the key and the action have been checked.
+
+With these six pieces:
 
 | Request | Result |
 |---|---|
-| A stored key, on the read route | The handler runs |
+| A stored key and that merchant's own payment | The handler's work runs |
 | No `api-key` header | `MissingKey` |
 | A key that is not stored | `UnknownKey` |
 | A stored key, on the refund route | `ActionDenied` |
+| A stored key and another merchant's payment, or no such payment | `NotFound` |
 
 ## With Actix Web
 
@@ -242,12 +317,16 @@ core crate:
 [dependencies]
 actix-web = "4"
 secure-api-actix = { git = "https://github.com/Asrani-Aman/secure-api" }
+serde = { version = "1", features = ["derive"] }
 ```
 
-Steps 1 to 4 of the quick start stay as they are. Step 5 goes away: a
-handler does not call the check. It takes the proof of the check as its
-first argument, then one Actix Web extractor (`()` for none, a tuple for
-several).
+Steps 1 to 5 of the quick start stay as they are, with one addition. The
+adapter reads the payment's id from the path as a `web::Path<PaymentId>`, so
+add `serde::Deserialize` to the `derive` list of `PaymentId`.
+
+Step 6 goes away: a handler does not call the checks. It takes the proof of
+the checks, then the loaded resource, then one Actix Web extractor (`()` for
+none, a tuple for several).
 
 ```rust
 use actix_web::{web, App};
@@ -261,51 +340,81 @@ async fn health() -> &'static str {
 
 async fn read_payment(
     caller: AuthorizedCaller<Merchant, Action>,
-    payment_id: web::Path<String>,
+    payment: Payment,
+    _no_extractor: (),
 ) -> String {
-    // Reached only with a valid key whose merchant may read payments.
+    // Reached only with a valid key, whose merchant may read payments and
+    // owns this payment.
     let merchant = caller.caller().identity();
-    format!("payment {payment_id} of {}", merchant.id)
+    format!("payment {} of {}", payment.id.0, merchant.id)
 }
 
 async fn refund_payment(
     _caller: AuthorizedCaller<Merchant, Action>,
-    payment_id: web::Path<String>,
+    payment: Payment,
+    _no_extractor: (),
 ) -> String {
-    format!("refunded payment {payment_id}")
+    format!("refunded payment {}", payment.id.0)
 }
 
 fn health_route() -> PublicRoute {
     PublicRoute::new(Method::Get, "/health", PublicRouteKind::HealthCheck)
 }
 
-fn routes(merchant_keys: web::Data<MerchantKeys>) -> Routes {
+fn routes(merchant_keys: web::Data<MerchantKeys>, payments: web::Data<PaymentTable>) -> Routes {
     Routes::new()
         .public(health_route(), health)
-        .authorized(read_payment_route(), merchant_keys.clone(), read_payment)
-        .authorized(refund_payment_route(), merchant_keys, refund_payment)
+        .authorized_resource(
+            read_payment_route(),
+            merchant_keys.clone(),
+            payments.clone(),
+            read_payment,
+        )
+        .authorized_resource(
+            refund_payment_route(),
+            merchant_keys,
+            payments,
+            refund_payment,
+        )
 }
 ```
 
-`web::Data` is Actix Web's shared pointer. Build the profile once, with
-`web::Data::new(MerchantKeys { hasher, table })`, and hand the routes to
-the application:
+`web::Data` is Actix Web's shared pointer. Build the profile and the storage
+once, with `web::Data::new(MerchantKeys { hasher, table })` and
+`web::Data::new(PaymentTable { payments })`, and hand the routes to the
+application:
 
 ```rust
-App::new().configure(|config| routes(merchant_keys.clone()).register(config))
+App::new().configure(|config| routes(merchant_keys.clone(), payments.clone()).register(config))
 ```
+
+Payment 42 belongs to the merchant of the stored key, and payment 43 to
+another merchant.
 
 | Request | Answer |
 |---|---|
 | `GET /health` | 200 |
-| `GET /payments/42` with a stored key | 200, from `read_payment` |
+| `GET /payments/42` with the stored key | 200, from `read_payment` |
 | `GET /payments/42` with no key, or a key that is not stored | 401 |
-| `POST /payments/42/refund` with a stored key | 403 |
+| `POST /payments/42/refund` with the stored key | 403 |
+| `GET /payments/43`, `/payments/99` or `/payments/abc` with the stored key | 404 |
 | `DELETE /payments/42` | 405 |
 | `GET /orders` | 404 |
 
-The 401 and 403 answers have no body, and the handler's arguments are not
-read before the check has passed.
+The 401, 403 and 404 answers of the checks have no body. Nothing is loaded
+before the key and the action have been checked, and the handler's own
+arguments are not read before all three checks have passed.
+
+A route with no stored resource is added with
+`Routes::authorized(route, merchant_keys, handler)`. Its handler takes the
+proof and one extractor.
+
+> [!NOTE]
+> The id type must match the path's parameters. For one parameter use a
+> single value or a one-field wrapper such as `PaymentId`. For several, use a
+> struct whose field names are the parameter names, or a tuple in path
+> order. A mismatch is not a compile error: every request to that route is
+> answered 404. Give each resource route one test that expects 200.
 
 ## What the compiler rejects
 
@@ -320,8 +429,10 @@ Each line below is a compile error, not a run-time failure.
 | A public route with a made-up kind | The kinds are a fixed list |
 | A profile whose store returns a different identity type | The trait requires the two to agree |
 | Adding a route to `Routes` with a value of a different profile | The route's type and the value's type must match |
-| Adding a route to `Routes` whose profile type is not a profile | Both methods require `ApiKeyAuthProfile` |
+| Adding a route to `Routes` whose profile type is not a profile | Every method that takes a profile requires `ApiKeyAuthProfile` |
 | Adding an `AuthorizedRoute` with `Routes::authenticated` | That would serve it without its action check |
+| Adding an `AuthorizedResourceRoute` with `Routes::authorized` | That would serve it without its resource check |
+| Adding an `AuthorizedResourceRoute` with a value of a different storage | The route's type and the value's type must match |
 | A key record with no `status` | Every field of the record is required |
 
 All but the last are pinned by `compile_fail` tests in this repository. The
@@ -349,10 +460,11 @@ cases apart. Tell the caller no more than the status code.
 |---|---|
 | API key: shape check, fingerprint, lookup, status, expiry | Done |
 | Action check and resource scope check | Done |
-| Profiles and the three route types | Done |
+| Profiles and the four route types | Done |
 | Actix Web adapter (`secure-api-actix`): `Routes` collects public routes with their handlers and registers them; a known path with an undeclared method answers 405 | Done |
 | Actix Web adapter: `Routes::authenticated` checks the API key before the handler runs and gives the handler a `VerifiedCaller` | Done |
 | Actix Web adapter: `Routes::authorized` also checks the route's action before the handler runs and gives the handler an `AuthorizedCaller` | Done |
+| Actix Web adapter: `Routes::authorized_resource` also loads the route's resource for the caller before the handler runs and gives the handler that resource | Done |
 | Route listing and start-up validation | Planned |
 | Signed tokens (JWT), HMAC signatures, encrypted tokens (JWE), mutual TLS | Planned |
 | Password sign-in | Planned |
@@ -393,12 +505,13 @@ crates/secure-api/  the core library
   src/caller.rs       VerifiedCaller
   src/action.rs       CallerPermissions, AuthorizedCaller
   src/resource.rs     ResourceStore, load_resource
-  src/route.rs        AuthorizedRoute, AuthenticatedRoute, PublicRoute
+  src/route.rs        AuthorizedRoute, AuthorizedResourceRoute, AuthenticatedRoute, PublicRoute
 crates/secure-api-actix/  the Actix Web adapter
   src/routes.rs       Routes: collects routes, registers one Actix resource per path
   src/public.rs       Routes::public
   src/authenticated.rs  Routes::authenticated
   src/authorized.rs     Routes::authorized
+  src/authorized_resource.rs  Routes::authorized_resource
   src/compile_fail_tests.rs  no code: tests for what must not compile
   src/api_key_header.rs reads the key header of a request
   src/method.rs       core Method to Actix Method

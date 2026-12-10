@@ -269,3 +269,196 @@
 //!     Routes::new().authorized(account_route(), admin_keys, account)
 //! }
 //! ```
+//!
+//! # `Routes::authorized`: a route that declares a resource
+//!
+//! An `AuthorizedResourceRoute` added this way would be served without its
+//! resource check. Expected: one `E0308` (mismatched types).
+//!
+//! ```compile_fail
+//! use actix_web::web;
+//! use secure_api::action::{AuthorizedCaller, CallerPermissions};
+//! use secure_api::api_key::{
+//!     ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter, ApiKeyRecord, ApiKeyStore,
+//!     UnverifiedApiKey,
+//! };
+//! use secure_api::resource::ResourceStore;
+//! use secure_api::route::{AuthorizedResourceRoute, Method};
+//! use secure_api_actix::Routes;
+//!
+//! #[derive(Clone)]
+//! enum Action {
+//!     ReadAccount,
+//! }
+//! struct Merchant;
+//! impl CallerPermissions for Merchant {
+//!     type Action = Action;
+//!     fn permits(&self, _action: &Action) -> bool {
+//!         true
+//!     }
+//! }
+//! struct KeyHasher;
+//! impl ApiKeyFingerprinter for KeyHasher {
+//!     fn fingerprint(&self, _key: &UnverifiedApiKey) -> ApiKeyFingerprint {
+//!         unimplemented!("left out of this example")
+//!     }
+//! }
+//! struct KeyTable;
+//! impl ApiKeyStore for KeyTable {
+//!     type Identity = Merchant;
+//!     type Error = String;
+//!     async fn find(
+//!         &self,
+//!         _fingerprint: &ApiKeyFingerprint,
+//!     ) -> Result<Option<ApiKeyRecord<Merchant>>, String> {
+//!         unimplemented!("left out of this example")
+//!     }
+//! }
+//! struct MerchantKeys;
+//! impl ApiKeyAuthProfile for MerchantKeys {
+//!     type Identity = Merchant;
+//!     type Fingerprinter = KeyHasher;
+//!     type Store = KeyTable;
+//!     const NAME: &'static str = "merchant";
+//!     const HEADER: &'static str = "api-key";
+//!     fn fingerprinter(&self) -> &KeyHasher {
+//!         &KeyHasher
+//!     }
+//!     fn store(&self) -> &KeyTable {
+//!         &KeyTable
+//!     }
+//! }
+//! struct Account;
+//! struct AccountTable;
+//! impl ResourceStore for AccountTable {
+//!     type Identity = Merchant;
+//!     type Id = u32;
+//!     type Resource = Account;
+//!     type Error = String;
+//!     async fn find(&self, _merchant: &Merchant, _number: &u32) -> Result<Option<Account>, String> {
+//!         unimplemented!("left out of this example")
+//!     }
+//!     fn is_in_scope(&self, _merchant: &Merchant, _account: &Account) -> bool {
+//!         unimplemented!("left out of this example")
+//!     }
+//! }
+//!
+//! async fn account(_caller: AuthorizedCaller<Merchant, Action>, _nothing: ()) -> &'static str {
+//!     "account"
+//! }
+//!
+//! fn account_route() -> AuthorizedResourceRoute<MerchantKeys, Action, AccountTable> {
+//!     AuthorizedResourceRoute::new(Method::Get, "/accounts/{n}", Action::ReadAccount)
+//! }
+//!
+//! fn routes(merchant_keys: web::Data<MerchantKeys>) -> Routes {
+//!     Routes::new().authorized(account_route(), merchant_keys, account)
+//! }
+//! ```
+//!
+//! # `Routes::authorized_resource`: a value of another storage
+//!
+//! The route is declared for `AccountTable` and is given a value of
+//! `ClosedAccountTable`. The two share their identity, id and resource
+//! types. Expected: one `E0308` (mismatched types).
+//!
+//! ```compile_fail
+//! use actix_web::web;
+//! use secure_api::action::{AuthorizedCaller, CallerPermissions};
+//! use secure_api::api_key::{
+//!     ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter, ApiKeyRecord, ApiKeyStore,
+//!     UnverifiedApiKey,
+//! };
+//! use secure_api::resource::ResourceStore;
+//! use secure_api::route::{AuthorizedResourceRoute, Method};
+//! use secure_api_actix::Routes;
+//!
+//! #[derive(Clone)]
+//! enum Action {
+//!     ReadAccount,
+//! }
+//! struct Merchant;
+//! impl CallerPermissions for Merchant {
+//!     type Action = Action;
+//!     fn permits(&self, _action: &Action) -> bool {
+//!         true
+//!     }
+//! }
+//! struct KeyHasher;
+//! impl ApiKeyFingerprinter for KeyHasher {
+//!     fn fingerprint(&self, _key: &UnverifiedApiKey) -> ApiKeyFingerprint {
+//!         unimplemented!("left out of this example")
+//!     }
+//! }
+//! struct KeyTable;
+//! impl ApiKeyStore for KeyTable {
+//!     type Identity = Merchant;
+//!     type Error = String;
+//!     async fn find(
+//!         &self,
+//!         _fingerprint: &ApiKeyFingerprint,
+//!     ) -> Result<Option<ApiKeyRecord<Merchant>>, String> {
+//!         unimplemented!("left out of this example")
+//!     }
+//! }
+//! struct MerchantKeys;
+//! impl ApiKeyAuthProfile for MerchantKeys {
+//!     type Identity = Merchant;
+//!     type Fingerprinter = KeyHasher;
+//!     type Store = KeyTable;
+//!     const NAME: &'static str = "merchant";
+//!     const HEADER: &'static str = "api-key";
+//!     fn fingerprinter(&self) -> &KeyHasher {
+//!         &KeyHasher
+//!     }
+//!     fn store(&self) -> &KeyTable {
+//!         &KeyTable
+//!     }
+//! }
+//! struct Account;
+//! struct AccountTable;
+//! impl ResourceStore for AccountTable {
+//!     type Identity = Merchant;
+//!     type Id = u32;
+//!     type Resource = Account;
+//!     type Error = String;
+//!     async fn find(&self, _merchant: &Merchant, _number: &u32) -> Result<Option<Account>, String> {
+//!         unimplemented!("left out of this example")
+//!     }
+//!     fn is_in_scope(&self, _merchant: &Merchant, _account: &Account) -> bool {
+//!         unimplemented!("left out of this example")
+//!     }
+//! }
+//! struct ClosedAccountTable;
+//! impl ResourceStore for ClosedAccountTable {
+//!     type Identity = Merchant;
+//!     type Id = u32;
+//!     type Resource = Account;
+//!     type Error = String;
+//!     async fn find(&self, _merchant: &Merchant, _number: &u32) -> Result<Option<Account>, String> {
+//!         unimplemented!("left out of this example")
+//!     }
+//!     fn is_in_scope(&self, _merchant: &Merchant, _account: &Account) -> bool {
+//!         unimplemented!("left out of this example")
+//!     }
+//! }
+//!
+//! async fn account(
+//!     _caller: AuthorizedCaller<Merchant, Action>,
+//!     _account: Account,
+//!     _nothing: (),
+//! ) -> &'static str {
+//!     "account"
+//! }
+//!
+//! fn account_route() -> AuthorizedResourceRoute<MerchantKeys, Action, AccountTable> {
+//!     AuthorizedResourceRoute::new(Method::Get, "/accounts/{n}", Action::ReadAccount)
+//! }
+//!
+//! fn routes(
+//!     merchant_keys: web::Data<MerchantKeys>,
+//!     closed_accounts: web::Data<ClosedAccountTable>,
+//! ) -> Routes {
+//!     Routes::new().authorized_resource(account_route(), merchant_keys, closed_accounts, account)
+//! }
+//! ```

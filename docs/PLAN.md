@@ -59,7 +59,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 21g, 21h-1 and 21h-2). All of it is for API keys. Every row but the last is
+Done (steps 1 to 21h). All of it is for API keys. Every row but the last is
 in the core crate:
 
 | Part | What exists |
@@ -78,7 +78,7 @@ in the core crate:
 
 Tests, core: 48 unit + 16 doc with all features (stable and 1.85); 42 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
-that pin the compile-time guarantees. Adapter: 14 unit + 5 doc; four of the doc tests are `compile_fail` tests.
+that pin the compile-time guarantees. Adapter: 14 unit + 7 doc; six of the doc tests are `compile_fail` tests.
 
 ## Next steps
 
@@ -102,12 +102,13 @@ Hyperswitch routes starts only after that (owner's decision).
 | 21e | `Routes::authenticated(route, profile, handler)`: reads the key header, runs `authenticate_api_key_request`, then reads the handler's arguments and calls it. The profile value must be of the profile the route's type names | Done |
 | 21f | `Routes::authorized(route, profile, handler)`: the same with `authorize_api_key_request`; 403 when the action is denied | Done |
 | 21g | `compile_fail` tests in the adapter: a value of another profile (both methods), a type that is no profile, an `AuthorizedRoute` given to `authenticated`. README section "With Actix Web" | Done |
-| 21h | The adapter runs the resource check before the handler. Design agreed on 2026-12-10: a fourth route type `AuthorizedResourceRoute<P, A, S>` in the core (`S` is the `ResourceStore`), and `Routes::authorized_resource(route, profile, store, handler)` in the adapter. The id is read from the path with Actix's `web::Path<S::Id>` after the key and action checks; the handler is `async fn(AuthorizedCaller, S::Resource, extractor)`. Not found, out of scope and an unreadable id answer 404; a failed lookup 500. Prototype and compile-error codes: scratch `resource_proto/` (stable and 1.85, `actix-web` 4.11.0) | In progress |
+| 21h | The adapter runs the resource check before the handler. Design agreed on 2026-12-10: a fourth route type `AuthorizedResourceRoute<P, A, S>` in the core (`S` is the `ResourceStore`), and `Routes::authorized_resource(route, profile, store, handler)` in the adapter. The id is read from the path with Actix's `web::Path<S::Id>` after the key and action checks; the handler is `async fn(AuthorizedCaller, S::Resource, extractor)`. Not found, out of scope and an unreadable id answer 404; a failed lookup 500. Prototype and compile-error codes: scratch `resource_proto/` (stable and 1.85, `actix-web` 4.11.0) | Done |
 | 21h-1 | Core type `AuthorizedResourceRoute<P, A, S>` in `src/route.rs`: wraps an `AuthorizedRoute<P, A>` and holds the store's type; `new(method, path, action)`; `authorization()` gives the inner route to `authorize_api_key_request` | Done |
 | 21h-2 | Adapter method `Routes::authorized_resource` in `src/authorized_resource.rs`, four tests (ids as `u32`, so no `serde` dev-dependency). `authorization_status` is now `pub(crate)` | Done |
-| 21h-3 | `compile_fail` tests for the rules that protect a check; README section; known limits | Next |
+| 21h-3 | `compile_fail` tests for the two rules that protect a check: an `AuthorizedResourceRoute` given to `Routes::authorized`, and a value of another storage given to `Routes::authorized_resource` (one `E0308` each, stable and 1.85). Known limits recorded | Done |
+| 21h-4 | README: four kinds of route, a `ResourceStore` step in the quick start, both payment routes are `AuthorizedResourceRoute`s added with `Routes::authorized_resource`, the two new compile errors, a note that the id type must match the path's parameters. The id is a wrapper type `PaymentId(u64)`, so the Actix section asks the reader for `serde` with `derive` (the reader's dependency, not this repository's) | Done |
 | | **C. More mechanisms** (each starts with a study turn) | |
-| 24 | Signed token (JWT/JWS); how a route accepts more than one mechanism; the exactly-one-credential rule | Planned |
+| 24 | Signed token (JWT/JWS); how a route accepts more than one mechanism; the exactly-one-credential rule. Starts with a study turn. Revisit the wrapper that is repeated in three adapter methods | Next |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
 | 26 | Encrypted token (JWE around a JWS) | Planned |
 | 27 | Mutual TLS | Planned |
@@ -374,9 +375,11 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
   it.
 - `CredentialStatus` has two states. A reversible "disabled" is reported as
   `Revoked` until an adopter needs logs to tell them apart.
-- The README's Rust blocks are not compiled by `cargo test`. They were
-  joined into one scratch program and run by hand on 2026-12-09. Re-check
-  them when a public name changes (step 30 automates this).
+- The README's Rust blocks are not compiled by `cargo test`. On 2026-12-10
+  a script took the blocks out of `README.md` and built two scratch crates
+  from them (core only; with Actix Web 4.12.1 and `serde`), on stable and
+  1.85.0, and every row of the README's two tables was run. Re-check them
+  when a public name changes (step 30 automates this).
 - The key's memory is not wiped on drop (would need `zeroize`).
 - A crate gets the `unsafe` ban only if its `Cargo.toml` says
   `[lints] workspace = true`. Leave it out and `unsafe` compiles (checked in
@@ -399,6 +402,22 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
   handler). Kept apart for now so each reads top to bottom; revisit when a
   second credential type arrives (step 24), which is when the shared shape
   becomes clear.
+- `Routes::authorized_resource` reads the id from the path only, and loads
+  one resource per route. An id in the body or the query, or a second
+  resource, is still loaded by hand with `load_resource`.
+- The id type must match the path's parameters, and a mismatch is found only
+  at request time: every request is answered an empty 404 and the handler
+  never runs (checked in scratch `two_params/`, `actix-web` 4.11.0). A path
+  with two parameters needs a struct whose field names are the parameter
+  names, or a tuple in path order; a single value or a newtype fails with
+  "wrong number of parameters", a wrong field name with "missing field".
+  Plain Actix has the same rule but puts the reason in the 404 body; the
+  adapter drops it, like every other refusal reason.
+- The resource check is for routes that choose `AuthorizedResourceRoute`.
+  Nothing detects an `AuthorizedRoute` on a path with an id, and a handler
+  can still query storage directly.
+- `ResourceAccessError::OutOfScope` means the store's `find` does not
+  filter. The adapter answers 404 and reports it nowhere (no hook yet).
 - A handler takes exactly one extractor after the proof value. Several
   extractors without a tuple is a candidate for step 31.
 - `Routes` does not validate what it collects. The same method and path
@@ -448,7 +467,7 @@ crates/secure-api-actix/src/public.rs   Routes::public
 crates/secure-api-actix/src/authenticated.rs  Routes::authenticated; authentication_status (private)
 crates/secure-api-actix/src/authorized.rs     Routes::authorized; authorization_status (crate-private)
 crates/secure-api-actix/src/authorized_resource.rs  Routes::authorized_resource; resource_status (private)
-crates/secure-api-actix/src/compile_fail_tests.rs  no code: compile_fail doc tests for the two methods
+crates/secure-api-actix/src/compile_fail_tests.rs  no code: compile_fail doc tests for the three methods that check a key
 crates/secure-api-actix/src/api_key_header.rs presented_key (private): one text header, or refused
 crates/secure-api-actix/src/test_support.rs   stand-ins for this crate's unit tests
 ```
