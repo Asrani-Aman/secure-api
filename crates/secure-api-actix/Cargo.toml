@@ -1,0 +1,15 @@
+[package]
+name = "secure-api-actix"
+description = "Actix Web adapter for secure-api: registers each route together with its security policy"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+actix-web = { version = "4.11.0", default-features = false }
+secure-api = { path = "../secure-api" }
+
+[lints]
+workspace = true

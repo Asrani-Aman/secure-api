@@ -12,8 +12,9 @@ library runs the checks in a fixed order and hands the handler a value that
 proves the checks passed. Code that skips a check does not compile.
 
 > [!WARNING]
-> Early development. API keys work end to end in the core library. The web
-> framework adapter and the other credential types are not built yet. See
+> Early development. API keys work end to end in the core library. The
+> Actix Web adapter covers public routes and authentication-only routes so
+> far, and the other credential types are not built yet. See
 > [Status](#status).
 
 ## Contents
@@ -275,14 +276,16 @@ cases apart. Tell the caller no more than the status code.
 | API key: shape check, fingerprint, lookup, status, expiry | Done |
 | Action check and resource scope check | Done |
 | Profiles and the three route types | Done |
-| Actix Web adapter: one call registers a route with its policy and handler | Next |
+| Actix Web adapter (`secure-api-actix`): `Routes` collects public routes with their handlers and registers them; a known path with an undeclared method answers 405 | Done |
+| Actix Web adapter: `Routes::authenticated` checks the API key before the handler runs and gives the handler a `VerifiedCaller` | Done |
+| Actix Web adapter: `Routes::authorized`, for routes that also declare an action | Next |
 | Route listing and start-up validation | Planned |
 | Signed tokens (JWT), HMAC signatures, encrypted tokens (JWE), mutual TLS | Planned |
 | Password sign-in | Planned |
 
-Until the adapter exists, each handler must call the check itself, as in
-step 5. Nothing yet stops a handler from forgetting to. Closing that gap is
-the adapter's job.
+Until the adapter covers routes that declare an action, the handler of such
+a route must call the check itself, as in step 5. Nothing yet stops that
+handler from forgetting to. Closing that gap is the adapter's job.
 
 The full plan, with the reason for each design decision, is in
 [`docs/PLAN.md`](docs/PLAN.md).
@@ -291,10 +294,13 @@ The full plan, with the reason for each design decision, is in
 
 - **No `unsafe` in this repository's code.** `unsafe_code = "forbid"` is set
   once for the workspace and applies to every target, tests included.
-- **No dependencies by default.**
+- **The core crate has no dependencies by default.**
 - **One optional feature, `blake3`.** It adds `Blake3Fingerprinter`, a keyed
   hash for API keys. The `blake3` crate uses `unsafe` internally; this crate
   still has none of its own.
+- **The Actix Web adapter is a separate crate.** Only it depends on
+  `actix-web` (default features off). `actix-web` and most of the crates it
+  builds on use `unsafe` internally; the adapter's own code has none.
 - **No async runtime.** The lookups are `async`, and the crate works with
   whichever runtime your service already uses.
 - **Minimum Rust version: 1.85.**
@@ -318,6 +324,12 @@ crates/secure-api/  the core library
   src/action.rs       CallerPermissions, AuthorizedCaller
   src/resource.rs     ResourceStore, load_resource
   src/route.rs        AuthorizedRoute, AuthenticatedRoute, PublicRoute
+crates/secure-api-actix/  the Actix Web adapter
+  src/routes.rs       Routes: collects routes, registers one Actix resource per path
+  src/public.rs       Routes::public
+  src/authenticated.rs  Routes::authenticated
+  src/api_key_header.rs reads the key header of a request
+  src/method.rs       core Method to Actix Method
 docs/PLAN.md        goal, decisions, progress, next steps
 ```
 

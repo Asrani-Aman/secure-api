@@ -59,7 +59,8 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 20). All of it is in the core crate, for API keys:
+Done (steps 1 to 21e). All of it is for API keys. Every row but the last is
+in the core crate:
 
 | Part | What exists |
 |---|---|
@@ -73,10 +74,11 @@ Done (steps 1 to 20). All of it is in the core crate, for API keys:
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
 | Routes | `AuthorizedRoute<P, A>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
+| Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. Nothing yet for `AuthorizedRoute` |
 
-Tests: 47 unit + 16 doc with all features (stable and 1.85); 41 unit + 16 doc
-without features. Eleven of the doc tests are `compile_fail` tests that pin
-the compile-time guarantees.
+Tests, core: 47 unit + 16 doc with all features (stable and 1.85); 41 unit +
+16 doc without features. Eleven of the doc tests are `compile_fail` tests
+that pin the compile-time guarantees. Adapter: 7 unit + 1 doc.
 
 ## Next steps
 
@@ -94,8 +96,12 @@ Hyperswitch routes starts only after that (owner's decision).
 | 20 | Credential status: `CredentialStatus { Active, Revoked }` on `ApiKeyRecord`; `verify_api_key` rejects a revoked key with `ApiKeyVerificationError::Revoked` | Done |
 | | **B. Actix Web adapter** | |
 | 21a | Cargo workspace: the core moved to `crates/secure-api/`; the root `Cargo.toml` holds the member list, shared package fields and the `unsafe` ban. `src/ids.rs` removed | Done |
-| 21b | The adapter crate `crates/secure-api-actix` and the `actix-web` dependency (starts with the dependency's `unsafe` status and a study of how Actix runs handlers) | Next |
-| 21c | One registration call takes method, path, policy and handler; the library runs the check before the handler | Planned |
+| 21b | Study turn: `actix-web` checked in scratch crates (version, minimum Rust, features, `unsafe`) and how Actix runs a handler. Nothing added to the repository | Done |
+| 21c | `crates/secure-api-actix` created with `actix-web` (default features off); root `resolver = "3"`; `public_route(route, handler)` registers a `PublicRoute` | Done |
+| 21d | Route collector `Routes`: `public(route, handler)` adds a route, `register(config)` makes one Actix resource per path with one inner route per method. Replaces the free function `public_route` | Done |
+| 21e | `Routes::authenticated(route, profile, handler)`: reads the key header, runs `authenticate_api_key_request`, then reads the handler's arguments and calls it. The profile value must be of the profile the route's type names | Done |
+| 21f | `Routes::authorized(route, profile, handler)`: the same with `authorize_api_key_request`; 403 when the action is denied | Next |
+| 21g | `compile_fail` tests for both methods (value of another profile; a type that is no profile; handler without the proof), and the adapter in the README quick start | Planned |
 | 22 | Route listing (every route with its policy; public routes by kind) and start-up validation | Planned |
 | 23 | Check that nothing is served outside the adapter (lint or pipeline stage) | Planned |
 | | **C. More mechanisms** (each starts with a study turn) | |
@@ -107,6 +113,7 @@ Hyperswitch routes starts only after that (owner's decision).
 | | **D. Hardening** | |
 | 29 | Tests for tampered, stale, revoked and ambiguous requests across all mechanisms | Planned |
 | 30 | Project hygiene: licence (owner chooses), CI on both toolchains, `missing_docs` lint (no item lacks docs as of 2026-12-09), compile the README's code in tests. `README.md` itself was written on 2026-12-09 | Planned |
+| 31 | Macros and structure polish, after the main functionality (owner wants to learn macros; shape not decided). Candidates: a private `macro_rules!` so a handler takes several extractors without a tuple; an optional `#[authorized(...)]` attribute above the handler (needs a proc-macro crate); a review of the folder structure | Not decided |
 | | **E. After the framework is complete** | |
 | | Migrate Hyperswitch, starting with `GET /payments/{payment_id}` | Deferred |
 
@@ -231,6 +238,57 @@ Dependencies and tests:
   established hashing library is free of it. The owner approved it.
 - **No async runtime dependency.** Tests run futures with a small
   hand-written helper.
+- **`actix-web` in the adapter crate only** (owner's go-ahead, 2026-12-10), as
+  `{ version = "4.11.0", default-features = false }`. 4.11.0 is the version
+  Hyperswitch locks. Default features off: 100 packages are built on macOS
+  instead of about 150, and the service turns on what it wants (TLS, HTTP/2,
+  compression) in its own `Cargo.toml`. Checked on 2026-12-10 by a text
+  scan: 71 of those 100 packages contain the `unsafe` keyword (`tokio`,
+  `libc`, `mio`, `bytes` lead; `actix-web` itself has 2 blocks). Our own
+  code stays `forbid`. Other web frameworks were not scanned.
+- **Root `resolver = "3"`** (owner's yes, 2026-12-10; applied in step 21c).
+  The newest `actix-web` (4.22.0) needs Rust 1.89; resolver 3 makes Cargo
+  pick the newest versions that build on our minimum, 1.85 (it picks
+  4.12.1). Checked in a scratch copy on both toolchains. It affects only
+  this repository's lock file, not a service that uses the library.
+- **Routes are collected, then registered one Actix resource per path**
+  (owner's yes, 2026-12-10; step 21d). Reason: Actix answers 405 with an
+  `Allow` header only when all the methods of a path live in one resource,
+  and the route listing of step 22 needs the same collection. Every kind
+  of route goes through the private `Routes::add`, which applies the
+  method check in one place. Paths keep the order they were first added
+  in, because Actix tries resources in registration order. Also run in
+  scratch against `actix-web` 4.11.0, the lowest version we allow.
+- **Handler shape `async fn(caller, extractor)`** (step 21e). The proof
+  value first, then one Actix extractor: `()` for none, a tuple for
+  several. The adapter's wrapper takes `HttpRequest` and `web::Payload`,
+  runs the check, and only then calls `Args::from_request`, so a request
+  without a valid key is answered before the handler's arguments are read.
+- **The profile value is passed at registration as a plain
+  `web::Data<P>`** (owner's choice, 2026-12-10; step 21e). The owner needs
+  two things from the compiler: a type that is no profile is rejected, and
+  the profile is part of the route. Both hold: `P: ApiKeyAuthProfile` is a
+  bound, and `AuthenticatedRoute<P>` carries `P`. Run in a scratch crate
+  against the real method, on 1.85 and stable with `actix-web` 4.11.0: a
+  value of another profile than the route's written type is E0308, no
+  value E0061, a type that is no profile E0277, a handler wanting another
+  identity E0631, a handler taking no proof E0593. Not pinned by tests in
+  the repository until step 21g. Not chosen: a helper trait `Is` that
+  forced the profile type to be written (it rested on how Rust infers
+  types, which was observed on two compilers and is not a documented
+  guarantee, and it put an obscure trait in the public API); the value
+  from Actix app data (a missing value would compile and answer 500 at
+  request time).
+- **Declare each route in a function with a return type** (convention,
+  step 21e), as the README does: `fn admin_route() ->
+  AuthenticatedRoute<AdminKeys>`. Rust always requires a return type to be
+  written, so the profile is stated at the route and a value of another
+  profile is E0308. A route built inline with no type written takes its
+  profile from the value; see "Known limits".
+- **A request that sends the key header twice is refused with 401**
+  (step 21e). Choosing one of two keys would let the sender decide which
+  one is checked. Whether Hyperswitch accepts such requests today was not
+  checked; look before migrating.
 - **Guarantees are pinned by `compile_fail` doc tests.** Because such a test
   passes on any error, each one was also compiled in a scratch crate to read
   the real error code. `trybuild` was rejected: its saved compiler messages
@@ -243,6 +301,11 @@ Dependencies and tests:
 
 Proposed by the assistant, waiting for the owner's yes at the step named:
 
+- **Routes are registered with plain function calls for now; macros come
+  later as step 31** (agreed with the owner, 2026-12-10). Reason: the
+  guarantee comes from the types, so a macro changes only how the call is
+  written; Hyperswitch's router registers with function calls (601
+  `web::resource(` calls, no `#[get]` style attributes).
 - "Nothing is served outside the adapter" is checked in a pipeline stage,
   not only by a lint the service team can remove (step 23).
 - A request with zero or more than one credential is rejected; no falling
@@ -282,6 +345,31 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
 - A crate gets the `unsafe` ban only if its `Cargo.toml` says
   `[lints] workspace = true`. Leave it out and `unsafe` compiles (checked in
   a scratch copy). Every new crate must have it; step 30 adds a CI check.
+- A failed check is answered with a status code and nothing else: no
+  body, no `WWW-Authenticate` header, and the reason (missing, unknown,
+  revoked, expired, lookup failed) is dropped, not logged. An application
+  cannot change the answer yet. Needs a hook before the Hyperswitch
+  migration.
+- A route built inline with no profile type written
+  (`.authenticated(AuthenticatedRoute::new(..), keys, handler)`) takes its
+  profile from `keys`. Passing the wrong profile's value then compiles
+  when both profiles have the same identity type. Accepted by the owner.
+  Avoided by declaring routes in functions; the macros of step 31 could
+  enforce that, and the route listing of step 22 shows each route's
+  profile for review.
+- A handler takes exactly one extractor after the proof value. Several
+  extractors without a tuple is a candidate for step 31.
+- `Routes` does not validate what it collects yet (step 22). Checked in
+  scratch: the same method and path declared twice compiles and the first
+  handler is served, the second never; two paths that differ only in a
+  parameter name (`/item/{id}`, `/item/{name}`) become two resources and
+  the second is unreachable. Step 22 must reject both at start-up, before
+  protected and public routes can shadow each other unnoticed.
+- A route's path is what Actix sees inside `configure`. Under a
+  `web::scope("/v1")` the served path has the prefix but the declaration
+  does not. Settle with the route listing (step 22).
+- With resolver 3 the lock file tests the adapter against `actix-web`
+  4.12.1 only. A CI job on the newest versions belongs to step 30.
 - Shared test stand-ins live in `src/test_support.rs`. The stores in the
   `verify.rs`, `authorize.rs` and `store.rs` tests differ on purpose
   (expiry field, identity with permissions) and stay local.
@@ -292,6 +380,7 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
 Cargo.toml               workspace: members, shared package fields, lint levels
 crates/secure-api/       the core crate; every `src/` path in this file is inside it
   Cargo.toml             name, description, the optional `blake3` dependency
+crates/secure-api-actix/ the Actix Web adapter; its files are listed at the end
 README.md                what the crate is, quick start, status
 docs/PLAN.md             this file
 src/lib.rs               crate root: module list only
@@ -311,6 +400,14 @@ src/api_key/authenticate.rs  authenticate_api_key_request, ApiKeyAuthenticationE
 src/api_key/authorize.rs     authorize_api_key_request, ApiKeyAuthorizationError
 src/api_key/compile_fail_tests.rs   no code: compile_fail doc tests for the two request checks
 src/api_key/blake3_fingerprint.rs   Blake3Fingerprinter (feature `blake3`)
+
+crates/secure-api-actix/src/lib.rs      module list and re-exports only
+crates/secure-api-actix/src/method.rs   actix_method: core Method to Actix Method (private)
+crates/secure-api-actix/src/routes.rs   Routes: new, add (private), register
+crates/secure-api-actix/src/public.rs   Routes::public
+crates/secure-api-actix/src/authenticated.rs  Routes::authenticated; authentication_status (private)
+crates/secure-api-actix/src/api_key_header.rs presented_key (private): one text header, or refused
+crates/secure-api-actix/src/test_support.rs   stand-ins for this crate's unit tests
 ```
 
 Rules:
