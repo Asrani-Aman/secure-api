@@ -71,7 +71,13 @@ impl<I> VerifiedCaller<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::{MerchantId, ProfileId};
+
+    /// Identifier types an application would define itself.
+    #[derive(Debug, Clone, PartialEq)]
+    struct MerchantId(String);
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct ProfileId(String);
 
     /// What a payments application might use: a merchant, limited to some of
     /// its profiles.
@@ -96,8 +102,8 @@ mod tests {
 
     #[test]
     fn holds_a_merchant_shaped_identity() {
-        let merchant_id = MerchantId::parse("merchant_a").unwrap();
-        let profile_id = ProfileId::parse("pro_1").unwrap();
+        let merchant_id = MerchantId("merchant_a".to_owned());
+        let profile_id = ProfileId("pro_1".to_owned());
 
         let merchant_wide = VerifiedCaller::new(MerchantCaller {
             merchant_id: merchant_id.clone(),

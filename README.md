@@ -289,8 +289,8 @@ The full plan, with the reason for each design decision, is in
 
 ## Safety rules
 
-- **No `unsafe` in this crate.** `unsafe_code = "forbid"` applies to every
-  target, tests included.
+- **No `unsafe` in this repository's code.** `unsafe_code = "forbid"` is set
+  once for the workspace and applies to every target, tests included.
 - **No dependencies by default.**
 - **One optional feature, `blake3`.** It adds `Blake3Fingerprinter`, a keyed
   hash for API keys. The `blake3` crate uses `unsafe` internally; this crate
@@ -310,14 +310,15 @@ cargo doc --no-deps --all-features --open
 ```
 
 ```
-src/
-  api_key/        API-key authentication: key, fingerprint, store, profile, checks
-  credential.rs   CredentialStatus, shared by every credential type
-  caller.rs       VerifiedCaller
-  action.rs       CallerPermissions, AuthorizedCaller
-  resource.rs     ResourceStore, load_resource
-  route.rs        AuthorizedRoute, AuthenticatedRoute, PublicRoute
-docs/PLAN.md      goal, decisions, progress, next steps
+Cargo.toml          workspace: member list, shared settings, the unsafe ban
+crates/secure-api/  the core library
+  src/api_key/        API-key authentication: key, fingerprint, store, profile, checks
+  src/credential.rs   CredentialStatus, shared by every credential type
+  src/caller.rs       VerifiedCaller
+  src/action.rs       CallerPermissions, AuthorizedCaller
+  src/resource.rs     ResourceStore, load_resource
+  src/route.rs        AuthorizedRoute, AuthenticatedRoute, PublicRoute
+docs/PLAN.md        goal, decisions, progress, next steps
 ```
 
 ## Licence

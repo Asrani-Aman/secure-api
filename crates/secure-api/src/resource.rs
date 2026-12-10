@@ -101,8 +101,14 @@ mod tests {
     use super::*;
     use crate::action::{authorize_action, CallerPermissions};
     use crate::caller::VerifiedCaller;
-    use crate::ids::{MerchantId, PaymentId};
     use crate::test_support::run_ready;
+
+    /// Identifier types an application would define itself.
+    #[derive(Debug, Clone, PartialEq)]
+    struct MerchantId(String);
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct PaymentId(String);
 
     struct Merchant {
         merchant_id: MerchantId,
@@ -151,8 +157,8 @@ mod tests {
             id: &PaymentId,
         ) -> Result<Option<Payment>, String> {
             let stored = Payment {
-                payment_id: PaymentId::parse("pay_7").unwrap(),
-                merchant_id: MerchantId::parse("merchant_a").unwrap(),
+                payment_id: PaymentId("pay_7".to_owned()),
+                merchant_id: MerchantId("merchant_a".to_owned()),
             };
             let id_matches = &stored.payment_id == id;
             let merchant_matches = stored.merchant_id == identity.merchant_id;
@@ -171,7 +177,7 @@ mod tests {
 
     fn authorized(merchant: &str) -> AuthorizedCaller<Merchant, ReadPayment> {
         let caller = VerifiedCaller::new(Merchant {
-            merchant_id: MerchantId::parse(merchant).unwrap(),
+            merchant_id: MerchantId(merchant.to_owned()),
         });
         authorize_action(caller, ReadPayment).expect("the stand-in identity permits everything")
     }
@@ -181,7 +187,7 @@ mod tests {
         payment: &str,
         lookup: Lookup,
     ) -> Result<Payment, ResourceAccessError<String>> {
-        let payment_id = PaymentId::parse(payment).unwrap();
+        let payment_id = PaymentId(payment.to_owned());
         run_ready(load_resource(
             &authorized(merchant),
             &payment_id,
@@ -193,7 +199,7 @@ mod tests {
     fn the_owner_gets_its_own_payment() {
         let payment = load("merchant_a", "pay_7", Lookup::Scoped).unwrap();
 
-        assert_eq!(payment.payment_id.as_str(), "pay_7");
+        assert_eq!(payment.payment_id.0, "pay_7");
     }
 
     #[test]

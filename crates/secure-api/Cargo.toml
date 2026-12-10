@@ -1,0 +1,14 @@
+[package]
+name = "secure-api"
+description = "Framework-independent API authentication and authorization, checked at compile time"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+blake3 = { version = "1.8.2", default-features = false, optional = true }
+
+[lints]
+workspace = true

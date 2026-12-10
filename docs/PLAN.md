@@ -74,8 +74,8 @@ Done (steps 1 to 20). All of it is in the core crate, for API keys:
 | Routes | `AuthorizedRoute<P, A>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 
-Tests: 52 unit + 18 doc with all features (stable and 1.85); 46 unit + 18 doc
-without features. Twelve of the doc tests are `compile_fail` tests that pin
+Tests: 47 unit + 16 doc with all features (stable and 1.85); 41 unit + 16 doc
+without features. Eleven of the doc tests are `compile_fail` tests that pin
 the compile-time guarantees.
 
 ## Next steps
@@ -93,7 +93,9 @@ Hyperswitch routes starts only after that (owner's decision).
 | 19e | Exact copies of the test stand-ins deleted (all three in `profile.rs`; the fingerprinter in `fingerprint.rs`, `verify.rs`, `authorize.rs`); those tests use `src/test_support.rs` | Done |
 | 20 | Credential status: `CredentialStatus { Active, Revoked }` on `ApiKeyRecord`; `verify_api_key` rejects a revoked key with `ApiKeyVerificationError::Revoked` | Done |
 | | **B. Actix Web adapter** | |
-| 21 | Cargo workspace and the adapter crate `secure-api-actix`: one registration call takes method, path, policy and handler; the library runs the check before the handler | Next |
+| 21a | Cargo workspace: the core moved to `crates/secure-api/`; the root `Cargo.toml` holds the member list, shared package fields and the `unsafe` ban. `src/ids.rs` removed | Done |
+| 21b | The adapter crate `crates/secure-api-actix` and the `actix-web` dependency (starts with the dependency's `unsafe` status and a study of how Actix runs handlers) | Next |
+| 21c | One registration call takes method, path, policy and handler; the library runs the check before the handler | Planned |
 | 22 | Route listing (every route with its policy; public routes by kind) and start-up validation | Planned |
 | 23 | Check that nothing is served outside the adapter (lint or pipeline stage) | Planned |
 | | **C. More mechanisms** (each starts with a study turn) | |
@@ -213,6 +215,11 @@ Adapter (direction agreed, not built):
 
 - The core never depends on a web framework. The adapter is a separate crate
   in a workspace.
+- **Workspace layout: every crate under `crates/`, no package at the root.**
+  Reason: with no root package, `cargo test` and `cargo clippy` at the root
+  cover every crate by default, so a check cannot silently skip the adapter.
+  Shared fields and lints are written once (`[workspace.package]`,
+  `[workspace.lints]`).
 - One registration call takes method, path, policy and handler, so a route
   cannot be paired with the wrong handler.
 - The adapter takes the profile type from the route alone.
@@ -272,9 +279,9 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
   joined into one scratch program and run by hand on 2026-12-09. Re-check
   them when a public name changes (step 30 automates this).
 - The key's memory is not wiped on drop (would need `zeroize`).
-- `src/ids.rs` (`MerchantId`, `PaymentId`, `ProfileId`) is Hyperswitch
-  vocabulary the core no longer uses outside tests. Move it to the
-  Hyperswitch adapter or delete it.
+- A crate gets the `unsafe` ban only if its `Cargo.toml` says
+  `[lints] workspace = true`. Leave it out and `unsafe` compiles (checked in
+  a scratch copy). Every new crate must have it; step 30 adds a CI check.
 - Shared test stand-ins live in `src/test_support.rs`. The stores in the
   `verify.rs`, `authorize.rs` and `store.rs` tests differ on purpose
   (expiry field, identity with permissions) and stay local.
@@ -282,7 +289,9 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
 ## Layout
 
 ```
-Cargo.toml               package settings and lint levels
+Cargo.toml               workspace: members, shared package fields, lint levels
+crates/secure-api/       the core crate; every `src/` path in this file is inside it
+  Cargo.toml             name, description, the optional `blake3` dependency
 README.md                what the crate is, quick start, status
 docs/PLAN.md             this file
 src/lib.rs               crate root: module list only
@@ -291,7 +300,6 @@ src/credential.rs        CredentialStatus
 src/action.rs            CallerPermissions, authorize_action, AuthorizedCaller
 src/resource.rs          ResourceStore, load_resource, ResourceAccessError
 src/route.rs             AuthorizedRoute, AuthenticatedRoute, PublicRoute, PublicRouteKind, Method
-src/ids.rs               identifier types (see open questions)
 src/test_support.rs      helpers and stand-ins shared by unit tests (test builds only)
 src/api_key.rs           child module list and re-exports only
 src/api_key/key.rs           UnverifiedApiKey, ApiKeyError
@@ -317,7 +325,8 @@ Rules:
 
 ## Checks
 
-Run from the repository root after every step:
+Run from the repository root after every step. With no package at the root,
+each command covers every crate in `crates/`:
 
 ```
 cargo fmt --check
