@@ -81,7 +81,7 @@ impl Routes {
 }
 
 /// The status code that answers a failed authorization.
-fn authorization_status<E>(error: &ApiKeyAuthorizationError<E>) -> StatusCode {
+pub(crate) fn authorization_status<E>(error: &ApiKeyAuthorizationError<E>) -> StatusCode {
     match error {
         ApiKeyAuthorizationError::Authentication(error) => authentication_status(error),
         ApiKeyAuthorizationError::ActionDenied => StatusCode::FORBIDDEN,

@@ -59,7 +59,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 21g, and 21h-1). All of it is for API keys. Every row but the last is
+Done (steps 1 to 21g, 21h-1 and 21h-2). All of it is for API keys. Every row but the last is
 in the core crate:
 
 | Part | What exists |
@@ -72,13 +72,13 @@ in the core crate:
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
-| Routes | `AuthorizedRoute<P, A>`, `AuthorizedResourceRoute<P, A, S>` (no adapter method serves it yet), `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
+| Routes | `AuthorizedRoute<P, A>`, `AuthorizedResourceRoute<P, A, S>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
-| Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller` |
+| Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller`. `Routes::authorized_resource(route, profile, store, handler)` does that for an `AuthorizedResourceRoute`, then reads the id from the path and runs `load_resource`; the handler receives the `AuthorizedCaller` and the resource |
 
 Tests, core: 48 unit + 16 doc with all features (stable and 1.85); 42 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
-that pin the compile-time guarantees. Adapter: 10 unit + 5 doc; four of the doc tests are `compile_fail` tests.
+that pin the compile-time guarantees. Adapter: 14 unit + 5 doc; four of the doc tests are `compile_fail` tests.
 
 ## Next steps
 
@@ -104,8 +104,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 21g | `compile_fail` tests in the adapter: a value of another profile (both methods), a type that is no profile, an `AuthorizedRoute` given to `authenticated`. README section "With Actix Web" | Done |
 | 21h | The adapter runs the resource check before the handler. Design agreed on 2026-12-10: a fourth route type `AuthorizedResourceRoute<P, A, S>` in the core (`S` is the `ResourceStore`), and `Routes::authorized_resource(route, profile, store, handler)` in the adapter. The id is read from the path with Actix's `web::Path<S::Id>` after the key and action checks; the handler is `async fn(AuthorizedCaller, S::Resource, extractor)`. Not found, out of scope and an unreadable id answer 404; a failed lookup 500. Prototype and compile-error codes: scratch `resource_proto/` (stable and 1.85, `actix-web` 4.11.0) | In progress |
 | 21h-1 | Core type `AuthorizedResourceRoute<P, A, S>` in `src/route.rs`: wraps an `AuthorizedRoute<P, A>` and holds the store's type; `new(method, path, action)`; `authorization()` gives the inner route to `authorize_api_key_request` | Done |
-| 21h-2 | Adapter method `Routes::authorized_resource` with its tests (ids as `u32` in the tests, so no `serde` dev-dependency) | Next |
-| 21h-3 | `compile_fail` tests for the rules that protect a check; README section; known limits | Planned |
+| 21h-2 | Adapter method `Routes::authorized_resource` in `src/authorized_resource.rs`, four tests (ids as `u32`, so no `serde` dev-dependency). `authorization_status` is now `pub(crate)` | Done |
+| 21h-3 | `compile_fail` tests for the rules that protect a check; README section; known limits | Next |
 | | **C. More mechanisms** (each starts with a study turn) | |
 | 24 | Signed token (JWT/JWS); how a route accepts more than one mechanism; the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
@@ -393,7 +393,8 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
   Avoided by declaring routes in functions; the macros of step 31 could
   enforce that, and the route listing of step 22 shows each route's
   profile for review.
-- `Routes::authenticated` and `Routes::authorized` repeat about twenty
+- `Routes::authenticated`, `Routes::authorized` and
+  `Routes::authorized_resource` repeat about twenty
   lines (read the key, answer a failure, read the arguments, call the
   handler). Kept apart for now so each reads top to bottom; revisit when a
   second credential type arrives (step 24), which is when the shared shape
@@ -445,7 +446,8 @@ crates/secure-api-actix/src/method.rs   actix_method: core Method to Actix Metho
 crates/secure-api-actix/src/routes.rs   Routes: new, add (private), register
 crates/secure-api-actix/src/public.rs   Routes::public
 crates/secure-api-actix/src/authenticated.rs  Routes::authenticated; authentication_status (private)
-crates/secure-api-actix/src/authorized.rs     Routes::authorized; authorization_status (private)
+crates/secure-api-actix/src/authorized.rs     Routes::authorized; authorization_status (crate-private)
+crates/secure-api-actix/src/authorized_resource.rs  Routes::authorized_resource; resource_status (private)
 crates/secure-api-actix/src/compile_fail_tests.rs  no code: compile_fail doc tests for the two methods
 crates/secure-api-actix/src/api_key_header.rs presented_key (private): one text header, or refused
 crates/secure-api-actix/src/test_support.rs   stand-ins for this crate's unit tests
