@@ -22,6 +22,7 @@ proves the checks passed. Code that skips a check does not compile.
 - [Who writes what](#who-writes-what)
 - [Three kinds of route](#three-kinds-of-route)
 - [Quick start](#quick-start)
+- [With Actix Web](#with-actix-web)
 - [What the compiler rejects](#what-the-compiler-rejects)
 - [Errors](#errors)
 - [Status](#status)
@@ -68,11 +69,11 @@ and what the answers mean.
 
 ## Three kinds of route
 
-| Route type | The route declares | Check to call | The handler gets |
-|---|---|---|---|
-| `AuthorizedRoute<P, A>` | A profile, an action and a resource | `authorize_api_key_request` | `AuthorizedCaller` |
-| `AuthenticatedRoute<P>` | A profile only: any caller of that kind | `authenticate_api_key_request` | `VerifiedCaller` |
-| `PublicRoute` | A kind: `HealthCheck`, `SignUp` or `SignIn` | None | Nothing |
+| Route type | The route declares | Check | The handler gets | Added to Actix Web with |
+|---|---|---|---|---|
+| `AuthorizedRoute<P, A>` | A profile, an action and a resource | `authorize_api_key_request` | `AuthorizedCaller` | `Routes::authorized` |
+| `AuthenticatedRoute<P>` | A profile only: any caller of that kind | `authenticate_api_key_request` | `VerifiedCaller` | `Routes::authenticated` |
+| `PublicRoute` | A kind: `HealthCheck`, `SignUp` or `SignIn` | None | Nothing | `Routes::public` |
 
 `P` is the profile: the kind of caller the route accepts, for example
 merchants or administrators. A public route must name its kind from that
@@ -211,7 +212,9 @@ fn refund_payment_route() -> AuthorizedRoute<MerchantKeys, Action> {
 }
 ```
 
-**5. Check the request before the handler's work.**
+**5. Check the request before the handler's work.** This is the check
+called by hand, for a service on any web framework. With Actix Web the
+adapter calls it for you: see [With Actix Web](#with-actix-web).
 
 ```rust
 async fn read_payment(
@@ -235,6 +238,81 @@ With these five pieces:
 | A key that is not stored | `UnknownKey` |
 | A stored key, on the refund route | `ActionDenied` |
 
+## With Actix Web
+
+The adapter crate, `secure-api-actix`, serves each route where its
+declaration says and runs the check before the handler. Add it next to the
+core crate:
+
+```toml
+[dependencies]
+actix-web = "4"
+secure-api-actix = { git = "https://github.com/Asrani-Aman/secure-api" }
+```
+
+Steps 1 to 4 of the quick start stay as they are. Step 5 goes away: a
+handler does not call the check. It takes the proof of the check as its
+first argument, then one Actix Web extractor (`()` for none, a tuple for
+several).
+
+```rust
+use actix_web::{web, App};
+use secure_api::action::AuthorizedCaller;
+use secure_api::route::{PublicRoute, PublicRouteKind};
+use secure_api_actix::Routes;
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn read_payment(
+    caller: AuthorizedCaller<Merchant, Action>,
+    payment_id: web::Path<String>,
+) -> String {
+    // Reached only with a valid key whose merchant may read payments.
+    let merchant = caller.caller().identity();
+    format!("payment {payment_id} of {}", merchant.id)
+}
+
+async fn refund_payment(
+    _caller: AuthorizedCaller<Merchant, Action>,
+    payment_id: web::Path<String>,
+) -> String {
+    format!("refunded payment {payment_id}")
+}
+
+fn health_route() -> PublicRoute {
+    PublicRoute::new(Method::Get, "/health", PublicRouteKind::HealthCheck)
+}
+
+fn routes(merchant_keys: web::Data<MerchantKeys>) -> Routes {
+    Routes::new()
+        .public(health_route(), health)
+        .authorized(read_payment_route(), merchant_keys.clone(), read_payment)
+        .authorized(refund_payment_route(), merchant_keys, refund_payment)
+}
+```
+
+`web::Data` is Actix Web's shared pointer. Build the profile once, with
+`web::Data::new(MerchantKeys { hasher, table })`, and hand the routes to
+the application:
+
+```rust
+App::new().configure(|config| routes(merchant_keys.clone()).register(config))
+```
+
+| Request | Answer |
+|---|---|
+| `GET /health` | 200 |
+| `GET /payments/42` with a stored key | 200, from `read_payment` |
+| `GET /payments/42` with no key, or a key that is not stored | 401 |
+| `POST /payments/42/refund` with a stored key | 403 |
+| `DELETE /payments/42` | 405 |
+| `GET /orders` | 404 |
+
+The 401 and 403 answers have no body, and the handler's arguments are not
+read before the check has passed.
+
 ## What the compiler rejects
 
 Each line below is a compile error, not a run-time failure.
@@ -247,6 +325,9 @@ Each line below is a compile error, not a run-time failure.
 | Sending an `AuthenticatedRoute` or a `PublicRoute` through the authorization check | They declare no action to check |
 | A public route with a made-up kind | The kinds are a fixed list |
 | A profile whose store returns a different identity type | The trait requires the two to agree |
+| Adding a route to `Routes` with a value of a different profile | The route's type and the value's type must match |
+| Adding a route to `Routes` whose profile type is not a profile | Both methods require `ApiKeyAuthProfile` |
+| Adding an `AuthorizedRoute` with `Routes::authenticated` | That would serve it without its action check |
 | A key record with no `status` | Every field of the record is required |
 
 All but the last are pinned by `compile_fail` tests in this repository. The
@@ -281,11 +362,6 @@ cases apart. Tell the caller no more than the status code.
 | Route listing and start-up validation | Planned |
 | Signed tokens (JWT), HMAC signatures, encrypted tokens (JWE), mutual TLS | Planned |
 | Password sign-in | Planned |
-
-The quick start above calls the check by hand, which is what a service
-without the adapter does. With the adapter, `Routes` runs the check before
-the handler and the handler cannot be reached without it. An adapter
-example is the next addition to this page.
 
 The full plan, with the reason for each design decision, is in
 [`docs/PLAN.md`](docs/PLAN.md).
@@ -329,6 +405,7 @@ crates/secure-api-actix/  the Actix Web adapter
   src/public.rs       Routes::public
   src/authenticated.rs  Routes::authenticated
   src/authorized.rs     Routes::authorized
+  src/compile_fail_tests.rs  no code: tests for what must not compile
   src/api_key_header.rs reads the key header of a request
   src/method.rs       core Method to Actix Method
 docs/PLAN.md        goal, decisions, progress, next steps

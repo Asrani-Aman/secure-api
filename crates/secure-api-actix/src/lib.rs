@@ -9,6 +9,7 @@
 mod api_key_header;
 mod authenticated;
 mod authorized;
+mod compile_fail_tests;
 mod method;
 mod public;
 mod routes;

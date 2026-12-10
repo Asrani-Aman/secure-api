@@ -28,7 +28,9 @@ impl Routes {
     /// extractor. Use `()` for none and a tuple for several.
     ///
     /// `profile` must be a value of the profile that the route's type names.
-    /// Any other value is a compile error.
+    /// Any other value is a compile error, and so is a route that declares an
+    /// action: add that one with [`Routes::authorized`], which checks the
+    /// action. Each rule has a test in `src/compile_fail_tests.rs`.
     pub fn authenticated<P, F, Args, Fut, R>(
         self,
         route: AuthenticatedRoute<P>,

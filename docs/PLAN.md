@@ -59,7 +59,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 21f). All of it is for API keys. Every row but the last is
+Done (steps 1 to 21g). All of it is for API keys. Every row but the last is
 in the core crate:
 
 | Part | What exists |
@@ -78,7 +78,7 @@ in the core crate:
 
 Tests, core: 47 unit + 16 doc with all features (stable and 1.85); 41 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
-that pin the compile-time guarantees. Adapter: 10 unit + 1 doc.
+that pin the compile-time guarantees. Adapter: 10 unit + 5 doc; four of the doc tests are `compile_fail` tests.
 
 ## Next steps
 
@@ -101,9 +101,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 21d | Route collector `Routes`: `public(route, handler)` adds a route, `register(config)` makes one Actix resource per path with one inner route per method. Replaces the free function `public_route` | Done |
 | 21e | `Routes::authenticated(route, profile, handler)`: reads the key header, runs `authenticate_api_key_request`, then reads the handler's arguments and calls it. The profile value must be of the profile the route's type names | Done |
 | 21f | `Routes::authorized(route, profile, handler)`: the same with `authorize_api_key_request`; 403 when the action is denied | Done |
-| 21g | `compile_fail` tests for both methods (value of another profile; a type that is no profile; a handler without the proof; an `AuthorizedRoute` given to `authenticated`), and the adapter in the README quick start | Next |
-| 22 | Route listing (every route with its policy; public routes by kind) and start-up validation | Planned |
-| 23 | Check that nothing is served outside the adapter (lint or pipeline stage) | Planned |
+| 21g | `compile_fail` tests in the adapter: a value of another profile (both methods), a type that is no profile, an `AuthorizedRoute` given to `authenticated`. README section "With Actix Web" | Done |
+| 21h | The adapter runs the resource check before the handler. Design proposed on 2026-12-10, waiting for the owner's go-ahead: a fourth route type `AuthorizedResourceRoute<P, A, S>` in the core (`S` is the `ResourceStore`), and `Routes::authorized_resource(route, profile, store, handler)` in the adapter. The id is read from the path with Actix's `web::Path<S::Id>` after the key and action checks; the handler is `async fn(AuthorizedCaller, S::Resource, extractor)`. Not found, out of scope and an unreadable id answer 404; a failed lookup 500. Prototype and compile-error codes: scratch `resource_proto/` (stable and 1.85, `actix-web` 4.11.0). Planned turns: core type, adapter method, `compile_fail` tests with README | Next |
 | | **C. More mechanisms** (each starts with a study turn) | |
 | 24 | Signed token (JWT/JWS); how a route accepts more than one mechanism; the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
@@ -111,6 +110,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 27 | Mutual TLS | Planned |
 | 28 | Password sign-in as a profile, so sign-in stops being a public route | Planned |
 | | **D. Hardening** | |
+| 22 | Route listing (every route with its policy; public routes by kind) and a start-up check for the same method and path declared twice. Moved here on 2026-12-10: the owner wants the main functionality first | Deferred |
+| 23 | Check that nothing is served outside the adapter (lint or pipeline stage). Builds on the listing of step 22 | Deferred |
 | 29 | Tests for tampered, stale, revoked and ambiguous requests across all mechanisms | Planned |
 | 30 | Project hygiene: licence (owner chooses), CI on both toolchains, `missing_docs` lint (no item lacks docs as of 2026-12-09), compile the README's code in tests. `README.md` itself was written on 2026-12-09 | Planned |
 | 31 | Macros and structure polish, after the main functionality (owner wants to learn macros; shape not decided). Candidates: a private `macro_rules!` so a handler takes several extractors without a tuple; an optional `#[authorized(...)]` attribute above the handler (needs a proc-macro crate); a review of the folder structure | Not decided |
@@ -259,6 +260,20 @@ Dependencies and tests:
   method check in one place. Paths keep the order they were first added
   in, because Actix tries resources in registration order. Also run in
   scratch against `actix-web` 4.11.0, the lowest version we allow.
+- **Path order is the service's job; the adapter does not look for
+  unreachable routes** (owner, 2026-12-10). Actix Web tries resources in
+  the order they were declared and stops at the first match, so
+  `/users/{id}` declared before `/users/me` hides the second. This is
+  documented (actix.rs/docs/url-dispatch, "Route Matching") and Actix
+  itself detects nothing: registration is a plain `push`
+  (`actix-web-4.11.0/src/config.rs:104`) and matching is a loop that
+  returns the first match (`actix-router-0.5.7/src/router.rs:54`); 4.22.0
+  is the same. Run in scratch with two policies on overlapping paths: the
+  request gets the first route's check and handler, so a protected
+  handler never runs without its own check. Not chosen: a rule that
+  rejects a path covered by an earlier one. It would copy Actix's
+  matching into this crate and force us to refuse regex and tail
+  patterns, which makes the framework less general.
 - **Handler shape `async fn(caller, extractor)`** (step 21e). The proof
   value first, then one Actix extractor: `()` for none, a tuple for
   several. The adapter's wrapper takes `HttpRequest` and `web::Payload`,
@@ -273,7 +288,7 @@ Dependencies and tests:
   value of another profile than the route's written type is E0308, no
   value E0061, a type that is no profile E0277, a handler wanting another
   identity E0631, a handler taking no proof E0593. Not pinned by tests in
-  the repository until step 21g. Not chosen: a helper trait `Is` that
+  the repository until step 21g (done for the first and third). Not chosen: a helper trait `Is` that
   forced the profile type to be written (it rested on how Rust infers
   types, which was observed on two compilers and is not a documented
   guarantee, and it put an obscure trait in the public API); the value
@@ -294,7 +309,15 @@ Dependencies and tests:
   the real error code. `trybuild` was rejected: its saved compiler messages
   differ between the two toolchains we test on.
 - **`compile_fail` tests that need a long setup live in their own file**,
-  `src/api_key/compile_fail_tests.rs` (a private module with docs only).
+  `src/api_key/compile_fail_tests.rs` in the core and
+  `src/compile_fail_tests.rs` in the adapter (private modules with docs
+  only). The adapter pins only the rules that protect a check: the wrong
+  profile's value, a type that is no profile, and a route with an action
+  added without its action check. A handler of the wrong shape is also a
+  compile error but is not pinned: the check runs before any handler, so
+  that rule protects no check. The setup is repeated and not pulled in
+  with `include!`: a broken include would be a compile error too, and
+  every `compile_fail` test would then pass while testing nothing.
   Reason (owner, 2026-12-09): the repeated setup made `authorize.rs` and
   `authenticate.rs` too long to read. The function docs list the rules in
   words. Short `compile_fail` examples stay next to the item they describe.
@@ -364,12 +387,10 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
   becomes clear.
 - A handler takes exactly one extractor after the proof value. Several
   extractors without a tuple is a candidate for step 31.
-- `Routes` does not validate what it collects yet (step 22). Checked in
-  scratch: the same method and path declared twice compiles and the first
-  handler is served, the second never; two paths that differ only in a
-  parameter name (`/item/{id}`, `/item/{name}`) become two resources and
-  the second is unreachable. Step 22 must reject both at start-up, before
-  protected and public routes can shadow each other unnoticed.
+- `Routes` does not validate what it collects. The same method and path
+  declared twice compiles and the first is served, the second never
+  (checked in scratch). A start-up check for that is deferred with step
+  22. Path order is the service's job; see "Path order" under Decisions.
 - A route's path is what Actix sees inside `configure`. Under a
   `web::scope("/v1")` the served path has the prefix but the declaration
   does not. Settle with the route listing (step 22).
@@ -412,6 +433,7 @@ crates/secure-api-actix/src/routes.rs   Routes: new, add (private), register
 crates/secure-api-actix/src/public.rs   Routes::public
 crates/secure-api-actix/src/authenticated.rs  Routes::authenticated; authentication_status (private)
 crates/secure-api-actix/src/authorized.rs     Routes::authorized; authorization_status (private)
+crates/secure-api-actix/src/compile_fail_tests.rs  no code: compile_fail doc tests for the two methods
 crates/secure-api-actix/src/api_key_header.rs presented_key (private): one text header, or refused
 crates/secure-api-actix/src/test_support.rs   stand-ins for this crate's unit tests
 ```

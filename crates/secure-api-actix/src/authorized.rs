@@ -29,7 +29,8 @@ impl Routes {
     /// extractor. Use `()` for none and a tuple for several.
     ///
     /// `profile` must be a value of the profile that the route's type names.
-    /// Any other value is a compile error.
+    /// Any other value is a compile error. The rule has a test in
+    /// `src/compile_fail_tests.rs`.
     pub fn authorized<P, A, F, Args, Fut, R>(
         self,
         route: AuthorizedRoute<P, A>,
