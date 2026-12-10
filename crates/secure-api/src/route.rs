@@ -1,27 +1,32 @@
 //! Describing a route together with its security policy.
 //!
-//! There are three kinds of route, and each has its own type:
+//! There are four kinds of route, and each has its own type:
 //!
 //! - An [`AuthorizedRoute`] requires a credential and a permission. Its type
 //!   names the profile, which is the kind of caller it accepts, and its value
-//!   names the action and the kind of resource. The check that gives an
+//!   names the action. The check that gives an
 //!   [`AuthorizedCaller`](crate::action::AuthorizedCaller) accepts only this
 //!   type.
+//! - An [`AuthorizedResourceRoute`] is an authorized route whose handler
+//!   works on one stored resource. Its type also names the storage that
+//!   resource is loaded from.
 //! - An [`AuthenticatedRoute`] requires a credential and nothing more. Its
 //!   type names the profile. It declares no action and no resource.
 //! - A [`PublicRoute`] requires no credential. It must say which
 //!   [`PublicRouteKind`] it is.
 //!
 //! Each can only be created through its `new` function, which requires the
-//! whole policy. A web-framework adapter that registers only these three
+//! whole policy. A web-framework adapter that registers only these four
 //! types therefore cannot expose a route whose policy nobody wrote down.
 //!
 //! ```
 //! use secure_api::route::{
-//!     AuthenticatedRoute, AuthorizedRoute, Method, PublicRoute, PublicRouteKind,
+//!     AuthenticatedRoute, AuthorizedResourceRoute, AuthorizedRoute, Method, PublicRoute,
+//!     PublicRouteKind,
 //! };
 //!
 //! enum Action {
+//!     CreatePayment,
 //!     ReadPayment,
 //! }
 //!
@@ -29,17 +34,20 @@
 //! // is shown at `secure_api::api_key::authorize_api_key_request`.
 //! struct MerchantKeys;
 //!
-//! let read_payment: AuthorizedRoute<MerchantKeys, Action> = AuthorizedRoute::new(
-//!     Method::Get,
-//!     "/payments/{payment_id}",
-//!     Action::ReadPayment,
-//!     "payment",
-//! );
+//! // Stands in for the application's storage of payments: a type that
+//! // implements `secure_api::resource::ResourceStore`.
+//! struct PaymentStore;
+//!
+//! let create_payment: AuthorizedRoute<MerchantKeys, Action> =
+//!     AuthorizedRoute::new(Method::Post, "/payments", Action::CreatePayment);
+//! let read_payment: AuthorizedResourceRoute<MerchantKeys, Action, PaymentStore> =
+//!     AuthorizedResourceRoute::new(Method::Get, "/payments/{payment_id}", Action::ReadPayment);
 //! let own_account: AuthenticatedRoute<MerchantKeys> =
 //!     AuthenticatedRoute::new(Method::Get, "/account");
 //! let health = PublicRoute::new(Method::Get, "/health", PublicRouteKind::HealthCheck);
 //!
-//! assert_eq!(read_payment.resource(), "payment");
+//! assert_eq!(create_payment.path(), "/payments");
+//! assert_eq!(read_payment.path(), "/payments/{payment_id}");
 //! assert_eq!(own_account.path(), "/account");
 //! assert_eq!(health.kind(), PublicRouteKind::HealthCheck);
 //! ```
@@ -58,7 +66,6 @@
 //!     method: Method::Get,
 //!     path: "/payments/{payment_id}",
 //!     action: Action,
-//!     resource: "payment",
 //!     profile: PhantomData,
 //! };
 //! ```
@@ -107,25 +114,22 @@ pub struct AuthorizedRoute<P, A> {
     method: Method,
     path: &'static str,
     action: A,
-    resource: &'static str,
     profile: PhantomData<fn() -> P>,
 }
 
 impl<P, A> AuthorizedRoute<P, A> {
-    /// Describes a route that requires a credential.
+    /// Describes a route that requires a credential and a permission.
     ///
-    /// The caller must present the credential of profile `P`, be permitted
-    /// to perform `action`, and may only reach the `resource` kind within
-    /// its own scope.
+    /// The caller must present the credential of profile `P` and be
+    /// permitted to perform `action`.
     ///
     /// No argument mentions `P`, so write it in the route's type, as in
     /// `let route: AuthorizedRoute<MerchantKeys, Action> = AuthorizedRoute::new(..)`.
-    pub fn new(method: Method, path: &'static str, action: A, resource: &'static str) -> Self {
+    pub fn new(method: Method, path: &'static str, action: A) -> Self {
         Self {
             method,
             path,
             action,
-            resource,
             profile: PhantomData,
         }
     }
@@ -144,10 +148,56 @@ impl<P, A> AuthorizedRoute<P, A> {
     pub fn action(&self) -> &A {
         &self.action
     }
+}
 
-    /// The kind of resource the route reads or changes.
-    pub fn resource(&self) -> &'static str {
-        self.resource
+/// An [`AuthorizedRoute`] whose handler works on one stored resource, such
+/// as the payment named in the path.
+///
+/// `P` and `A` are the profile and the action type, as in
+/// [`AuthorizedRoute`]. `S` is the application's storage for that kind of
+/// resource: a type that implements
+/// [`ResourceStore`](crate::resource::ResourceStore). The route holds the
+/// storage's type and no storage value, for the same reason it holds no
+/// profile value.
+///
+/// Choosing this type instead of [`AuthorizedRoute`] is how a route declares
+/// that the resource must be loaded, and found to belong to the caller,
+/// before the handler runs. This crate cannot tell from a path such as
+/// `/payments/{payment_id}` that the check is needed.
+pub struct AuthorizedResourceRoute<P, A, S> {
+    authorization: AuthorizedRoute<P, A>,
+    store: PhantomData<fn() -> S>,
+}
+
+impl<P, A, S> AuthorizedResourceRoute<P, A, S> {
+    /// Describes a route that requires a credential and works on one
+    /// resource from storage `S`.
+    ///
+    /// The arguments are those of [`AuthorizedRoute::new`]. No argument
+    /// mentions `P` or `S`, so write them in the route's type, as in
+    /// `let route: AuthorizedResourceRoute<MerchantKeys, Action, PaymentStore> = AuthorizedResourceRoute::new(..)`.
+    pub fn new(method: Method, path: &'static str, action: A) -> Self {
+        Self {
+            authorization: AuthorizedRoute::new(method, path, action),
+            store: PhantomData,
+        }
+    }
+
+    /// The route's HTTP method.
+    pub fn method(&self) -> Method {
+        self.authorization.method()
+    }
+
+    /// The route's path pattern, such as `/payments/{payment_id}`.
+    pub fn path(&self) -> &'static str {
+        self.authorization.path()
+    }
+
+    /// The credential and action part of the policy, in the form that
+    /// [`authorize_api_key_request`](crate::api_key::authorize_api_key_request)
+    /// accepts.
+    pub fn authorization(&self) -> &AuthorizedRoute<P, A> {
+        &self.authorization
     }
 }
 
@@ -254,17 +304,29 @@ mod tests {
 
     #[test]
     fn an_authorized_route_records_its_whole_policy() {
-        let route: AuthorizedRoute<MerchantKeys, Action> = AuthorizedRoute::new(
-            Method::Get,
-            "/payments/{payment_id}",
-            Action::ReadPayment,
-            "payment",
-        );
+        let route: AuthorizedRoute<MerchantKeys, Action> =
+            AuthorizedRoute::new(Method::Get, "/payments/{payment_id}", Action::ReadPayment);
 
         assert_eq!(route.method(), Method::Get);
         assert_eq!(route.path(), "/payments/{payment_id}");
         assert_eq!(route.action(), &Action::ReadPayment);
-        assert_eq!(route.resource(), "payment");
+    }
+
+    #[test]
+    fn an_authorized_resource_route_records_its_whole_policy() {
+        /// Stands in for an application's storage of payments.
+        struct PaymentStore;
+
+        let route: AuthorizedResourceRoute<MerchantKeys, Action, PaymentStore> =
+            AuthorizedResourceRoute::new(
+                Method::Get,
+                "/payments/{payment_id}",
+                Action::ReadPayment,
+            );
+
+        assert_eq!(route.method(), Method::Get);
+        assert_eq!(route.path(), "/payments/{payment_id}");
+        assert_eq!(route.authorization().action(), &Action::ReadPayment);
     }
 
     #[test]

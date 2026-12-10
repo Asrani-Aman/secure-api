@@ -71,7 +71,7 @@ and what the answers mean.
 
 | Route type | The route declares | Check | The handler gets | Added to Actix Web with |
 |---|---|---|---|---|
-| `AuthorizedRoute<P, A>` | A profile, an action and a resource | `authorize_api_key_request` | `AuthorizedCaller` | `Routes::authorized` |
+| `AuthorizedRoute<P, A>` | A profile and an action | `authorize_api_key_request` | `AuthorizedCaller` | `Routes::authorized` |
 | `AuthenticatedRoute<P>` | A profile only: any caller of that kind | `authenticate_api_key_request` | `VerifiedCaller` | `Routes::authenticated` |
 | `PublicRoute` | A kind: `HealthCheck`, `SignUp` or `SignIn` | None | Nothing | `Routes::public` |
 
@@ -194,12 +194,7 @@ accepts.
 
 ```rust
 fn read_payment_route() -> AuthorizedRoute<MerchantKeys, Action> {
-    AuthorizedRoute::new(
-        Method::Get,
-        "/payments/{payment_id}",
-        Action::ReadPayment,
-        "payment",
-    )
+    AuthorizedRoute::new(Method::Get, "/payments/{payment_id}", Action::ReadPayment)
 }
 
 fn refund_payment_route() -> AuthorizedRoute<MerchantKeys, Action> {
@@ -207,7 +202,6 @@ fn refund_payment_route() -> AuthorizedRoute<MerchantKeys, Action> {
         Method::Post,
         "/payments/{payment_id}/refund",
         Action::RefundPayment,
-        "payment",
     )
 }
 ```

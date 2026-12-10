@@ -59,7 +59,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 21g). All of it is for API keys. Every row but the last is
+Done (steps 1 to 21g, and 21h-1). All of it is for API keys. Every row but the last is
 in the core crate:
 
 | Part | What exists |
@@ -72,11 +72,11 @@ in the core crate:
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
-| Routes | `AuthorizedRoute<P, A>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
+| Routes | `AuthorizedRoute<P, A>`, `AuthorizedResourceRoute<P, A, S>` (no adapter method serves it yet), `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 | Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller` |
 
-Tests, core: 47 unit + 16 doc with all features (stable and 1.85); 41 unit +
+Tests, core: 48 unit + 16 doc with all features (stable and 1.85); 42 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
 that pin the compile-time guarantees. Adapter: 10 unit + 5 doc; four of the doc tests are `compile_fail` tests.
 
@@ -102,7 +102,10 @@ Hyperswitch routes starts only after that (owner's decision).
 | 21e | `Routes::authenticated(route, profile, handler)`: reads the key header, runs `authenticate_api_key_request`, then reads the handler's arguments and calls it. The profile value must be of the profile the route's type names | Done |
 | 21f | `Routes::authorized(route, profile, handler)`: the same with `authorize_api_key_request`; 403 when the action is denied | Done |
 | 21g | `compile_fail` tests in the adapter: a value of another profile (both methods), a type that is no profile, an `AuthorizedRoute` given to `authenticated`. README section "With Actix Web" | Done |
-| 21h | The adapter runs the resource check before the handler. Design proposed on 2026-12-10, waiting for the owner's go-ahead: a fourth route type `AuthorizedResourceRoute<P, A, S>` in the core (`S` is the `ResourceStore`), and `Routes::authorized_resource(route, profile, store, handler)` in the adapter. The id is read from the path with Actix's `web::Path<S::Id>` after the key and action checks; the handler is `async fn(AuthorizedCaller, S::Resource, extractor)`. Not found, out of scope and an unreadable id answer 404; a failed lookup 500. Prototype and compile-error codes: scratch `resource_proto/` (stable and 1.85, `actix-web` 4.11.0). Planned turns: core type, adapter method, `compile_fail` tests with README | Next |
+| 21h | The adapter runs the resource check before the handler. Design agreed on 2026-12-10: a fourth route type `AuthorizedResourceRoute<P, A, S>` in the core (`S` is the `ResourceStore`), and `Routes::authorized_resource(route, profile, store, handler)` in the adapter. The id is read from the path with Actix's `web::Path<S::Id>` after the key and action checks; the handler is `async fn(AuthorizedCaller, S::Resource, extractor)`. Not found, out of scope and an unreadable id answer 404; a failed lookup 500. Prototype and compile-error codes: scratch `resource_proto/` (stable and 1.85, `actix-web` 4.11.0) | In progress |
+| 21h-1 | Core type `AuthorizedResourceRoute<P, A, S>` in `src/route.rs`: wraps an `AuthorizedRoute<P, A>` and holds the store's type; `new(method, path, action)`; `authorization()` gives the inner route to `authorize_api_key_request` | Done |
+| 21h-2 | Adapter method `Routes::authorized_resource` with its tests (ids as `u32` in the tests, so no `serde` dev-dependency) | Next |
+| 21h-3 | `compile_fail` tests for the rules that protect a check; README section; known limits | Planned |
 | | **C. More mechanisms** (each starts with a study turn) | |
 | 24 | Signed token (JWT/JWS); how a route accepts more than one mechanism; the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
@@ -183,13 +186,25 @@ Profile:
 
 Routes:
 
-- **One type per kind of route.** `AuthorizedRoute<P, A>` (credential,
-  action, resource), `AuthenticatedRoute<P>` (credential only) and
+- **One type per kind of route.** `AuthorizedRoute<P, A>` (credential and
+  action), `AuthenticatedRoute<P>` (credential only) and
   `PublicRoute`. Each check accepts only its own type, so sending a route
   through the wrong check is a compile error. Reason for a third type over
   an `AuthorizedRoute` with a placeholder action: the handler's caller type
   (`VerifiedCaller` or `AuthorizedCaller`) is then fixed by the route's
   type, with no placeholder and no run-time case.
+- **A route with a resource check is a fourth type (owner, 2026-12-10).**
+  `AuthorizedResourceRoute<P, A, S>` wraps an `AuthorizedRoute<P, A>` and
+  names the store type `S`. Same reason as above: the handler's shape (with
+  or without the loaded resource) is fixed by the route's type. Not chosen:
+  one type with a default parameter, `AuthorizedRoute<P, A, S = NoResource>`.
+  It gives the same compile errors for a wrong pairing (checked in scratch
+  `one_type/`), but needs a placeholder type and a more advanced pattern.
+- **No text label for the resource on a route (owner, 2026-12-10).**
+  `AuthorizedRoute::new` took a fourth argument such as `"payment"` that no
+  check read; it looked like a resource check and was none. Removed with its
+  `resource()` accessor. A route's resource is named by the store type `S`
+  of an `AuthorizedResourceRoute`.
 - **Names (owner, 2026-12-09).** `AuthorizedRoute` was `ProtectedRoute`
   until step 19a. The pair `AuthenticatedRoute` / `AuthorizedRoute` matches
   `VerifiedCaller` / `AuthorizedCaller`.
@@ -351,8 +366,6 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
   `static` routes.
 - `HEADER` is plain text and unchecked. It cannot describe "a named part of
   the `Authorization` header". Revisit in the adapter.
-- `resource` on a route is a text label that no code ties to the
-  `ResourceStore` the handler uses.
 - Lookup by fingerprint assumes a repeatable hash. A service that stores
   salted hashes (bcrypt, Argon2) needs a lookup by key id instead. Not
   built.
@@ -414,7 +427,7 @@ src/caller.rs            VerifiedCaller
 src/credential.rs        CredentialStatus
 src/action.rs            CallerPermissions, authorize_action, AuthorizedCaller
 src/resource.rs          ResourceStore, load_resource, ResourceAccessError
-src/route.rs             AuthorizedRoute, AuthenticatedRoute, PublicRoute, PublicRouteKind, Method
+src/route.rs             AuthorizedRoute, AuthorizedResourceRoute, AuthenticatedRoute, PublicRoute, PublicRouteKind, Method
 src/test_support.rs      helpers and stand-ins shared by unit tests (test builds only)
 src/api_key.rs           child module list and re-exports only
 src/api_key/key.rs           UnverifiedApiKey, ApiKeyError

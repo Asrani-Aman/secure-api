@@ -108,16 +108,11 @@ mod tests {
     }
 
     fn read_account_route() -> AuthorizedRoute<MerchantKeys, Action> {
-        AuthorizedRoute::new(Method::Get, "/accounts/{n}", Action::ReadAccount, "account")
+        AuthorizedRoute::new(Method::Get, "/accounts/{n}", Action::ReadAccount)
     }
 
     fn close_account_route() -> AuthorizedRoute<MerchantKeys, Action> {
-        AuthorizedRoute::new(
-            Method::Delete,
-            "/accounts/{n}",
-            Action::CloseAccount,
-            "account",
-        )
+        AuthorizedRoute::new(Method::Delete, "/accounts/{n}", Action::CloseAccount)
     }
 
     fn routes(config: &mut web::ServiceConfig) {

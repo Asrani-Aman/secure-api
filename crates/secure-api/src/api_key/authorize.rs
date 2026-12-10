@@ -138,12 +138,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ApiKeyAuthorizationErro
 ///
 /// // The route's type says which profile it accepts: `SecretKeys`.
 /// fn read_payment_route() -> AuthorizedRoute<SecretKeys, Action> {
-///     AuthorizedRoute::new(
-///         Method::Get,
-///         "/payments/{payment_id}",
-///         Action::ReadPayment,
-///         "payment",
-///     )
+///     AuthorizedRoute::new(Method::Get, "/payments/{payment_id}", Action::ReadPayment)
 /// }
 ///
 /// async fn check_request(
@@ -266,12 +261,7 @@ mod tests {
     }
 
     fn read_route() -> AuthorizedRoute<MerchantKeys, Action> {
-        AuthorizedRoute::new(
-            Method::Get,
-            "/payments/{payment_id}",
-            Action::ReadPayment,
-            "payment",
-        )
+        AuthorizedRoute::new(Method::Get, "/payments/{payment_id}", Action::ReadPayment)
     }
 
     fn refund_route() -> AuthorizedRoute<MerchantKeys, Action> {
@@ -279,7 +269,6 @@ mod tests {
             Method::Post,
             "/payments/{payment_id}/refund",
             Action::RefundPayment,
-            "payment",
         )
     }
 

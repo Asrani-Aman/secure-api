@@ -177,7 +177,7 @@
 //! }
 //!
 //! fn account_route() -> AuthorizedRoute<MerchantKeys, Action> {
-//!     AuthorizedRoute::new(Method::Get, "/account", Action::ReadAccount, "account")
+//!     AuthorizedRoute::new(Method::Get, "/account", Action::ReadAccount)
 //! }
 //!
 //! fn routes(merchant_keys: web::Data<MerchantKeys>) -> Routes {
@@ -262,7 +262,7 @@
 //! }
 //!
 //! fn account_route() -> AuthorizedRoute<MerchantKeys, Action> {
-//!     AuthorizedRoute::new(Method::Get, "/account", Action::ReadAccount, "account")
+//!     AuthorizedRoute::new(Method::Get, "/account", Action::ReadAccount)
 //! }
 //!
 //! fn routes(admin_keys: web::Data<AdminKeys>) -> Routes {

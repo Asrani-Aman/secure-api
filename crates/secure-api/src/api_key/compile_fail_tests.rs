@@ -91,12 +91,7 @@
 //! }
 //!
 //! fn read_payment_route() -> AuthorizedRoute<SecretKeys, Action> {
-//!     AuthorizedRoute::new(
-//!         Method::Get,
-//!         "/payments/{payment_id}",
-//!         Action::ReadPayment,
-//!         "payment",
-//!     )
+//!     AuthorizedRoute::new(Method::Get, "/payments/{payment_id}", Action::ReadPayment)
 //! }
 //!
 //! async fn check_request(
@@ -306,7 +301,6 @@
 //!         Method::Post,
 //!         "/payments/{payment_id}/refund",
 //!         Action::RefundPayment,
-//!         "payment",
 //!     );
 //!
 //!     authenticate_api_key_request(&refund, keys, presented_key).await
