@@ -8,6 +8,7 @@
 
 mod api_key_header;
 mod authenticated;
+mod authorized;
 mod method;
 mod public;
 mod routes;

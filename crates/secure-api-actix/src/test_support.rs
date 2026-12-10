@@ -1,5 +1,6 @@
 //! Stand-ins shared by this crate's unit tests.
 
+use secure_api::action::CallerPermissions;
 use secure_api::api_key::{
     ApiKeyAuthProfile, ApiKeyFingerprint, ApiKeyFingerprinter, ApiKeyRecord, ApiKeyStore, Expiry,
     UnverifiedApiKey,
@@ -9,6 +10,25 @@ use secure_api::credential::CredentialStatus;
 /// The identity behind a key.
 pub(crate) struct Merchant {
     pub(crate) id: &'static str,
+}
+
+/// What a route can ask for.
+#[derive(Clone)]
+pub(crate) enum Action {
+    ReadAccount,
+    CloseAccount,
+}
+
+/// A merchant may read an account and may not close one.
+impl CallerPermissions for Merchant {
+    type Action = Action;
+
+    fn permits(&self, action: &Action) -> bool {
+        match action {
+            Action::ReadAccount => true,
+            Action::CloseAccount => false,
+        }
+    }
 }
 
 /// Stand-in for a real algorithm: reverses the key's bytes. It is not

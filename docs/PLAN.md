@@ -59,7 +59,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 21e). All of it is for API keys. Every row but the last is
+Done (steps 1 to 21f). All of it is for API keys. Every row but the last is
 in the core crate:
 
 | Part | What exists |
@@ -74,11 +74,11 @@ in the core crate:
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
 | Routes | `AuthorizedRoute<P, A>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
-| Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. Nothing yet for `AuthorizedRoute` |
+| Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller` |
 
 Tests, core: 47 unit + 16 doc with all features (stable and 1.85); 41 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
-that pin the compile-time guarantees. Adapter: 7 unit + 1 doc.
+that pin the compile-time guarantees. Adapter: 10 unit + 1 doc.
 
 ## Next steps
 
@@ -100,8 +100,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 21c | `crates/secure-api-actix` created with `actix-web` (default features off); root `resolver = "3"`; `public_route(route, handler)` registers a `PublicRoute` | Done |
 | 21d | Route collector `Routes`: `public(route, handler)` adds a route, `register(config)` makes one Actix resource per path with one inner route per method. Replaces the free function `public_route` | Done |
 | 21e | `Routes::authenticated(route, profile, handler)`: reads the key header, runs `authenticate_api_key_request`, then reads the handler's arguments and calls it. The profile value must be of the profile the route's type names | Done |
-| 21f | `Routes::authorized(route, profile, handler)`: the same with `authorize_api_key_request`; 403 when the action is denied | Next |
-| 21g | `compile_fail` tests for both methods (value of another profile; a type that is no profile; handler without the proof), and the adapter in the README quick start | Planned |
+| 21f | `Routes::authorized(route, profile, handler)`: the same with `authorize_api_key_request`; 403 when the action is denied | Done |
+| 21g | `compile_fail` tests for both methods (value of another profile; a type that is no profile; a handler without the proof; an `AuthorizedRoute` given to `authenticated`), and the adapter in the README quick start | Next |
 | 22 | Route listing (every route with its policy; public routes by kind) and start-up validation | Planned |
 | 23 | Check that nothing is served outside the adapter (lint or pipeline stage) | Planned |
 | | **C. More mechanisms** (each starts with a study turn) | |
@@ -357,6 +357,11 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
   Avoided by declaring routes in functions; the macros of step 31 could
   enforce that, and the route listing of step 22 shows each route's
   profile for review.
+- `Routes::authenticated` and `Routes::authorized` repeat about twenty
+  lines (read the key, answer a failure, read the arguments, call the
+  handler). Kept apart for now so each reads top to bottom; revisit when a
+  second credential type arrives (step 24), which is when the shared shape
+  becomes clear.
 - A handler takes exactly one extractor after the proof value. Several
   extractors without a tuple is a candidate for step 31.
 - `Routes` does not validate what it collects yet (step 22). Checked in
@@ -406,6 +411,7 @@ crates/secure-api-actix/src/method.rs   actix_method: core Method to Actix Metho
 crates/secure-api-actix/src/routes.rs   Routes: new, add (private), register
 crates/secure-api-actix/src/public.rs   Routes::public
 crates/secure-api-actix/src/authenticated.rs  Routes::authenticated; authentication_status (private)
+crates/secure-api-actix/src/authorized.rs     Routes::authorized; authorization_status (private)
 crates/secure-api-actix/src/api_key_header.rs presented_key (private): one text header, or refused
 crates/secure-api-actix/src/test_support.rs   stand-ins for this crate's unit tests
 ```

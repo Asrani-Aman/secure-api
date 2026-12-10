@@ -13,9 +13,8 @@ proves the checks passed. Code that skips a check does not compile.
 
 > [!WARNING]
 > Early development. API keys work end to end in the core library. The
-> Actix Web adapter covers public routes and authentication-only routes so
-> far, and the other credential types are not built yet. See
-> [Status](#status).
+> Actix Web adapter serves all three kinds of route. The other credential
+> types are not built yet. See [Status](#status).
 
 ## Contents
 
@@ -278,14 +277,15 @@ cases apart. Tell the caller no more than the status code.
 | Profiles and the three route types | Done |
 | Actix Web adapter (`secure-api-actix`): `Routes` collects public routes with their handlers and registers them; a known path with an undeclared method answers 405 | Done |
 | Actix Web adapter: `Routes::authenticated` checks the API key before the handler runs and gives the handler a `VerifiedCaller` | Done |
-| Actix Web adapter: `Routes::authorized`, for routes that also declare an action | Next |
+| Actix Web adapter: `Routes::authorized` also checks the route's action before the handler runs and gives the handler an `AuthorizedCaller` | Done |
 | Route listing and start-up validation | Planned |
 | Signed tokens (JWT), HMAC signatures, encrypted tokens (JWE), mutual TLS | Planned |
 | Password sign-in | Planned |
 
-Until the adapter covers routes that declare an action, the handler of such
-a route must call the check itself, as in step 5. Nothing yet stops that
-handler from forgetting to. Closing that gap is the adapter's job.
+The quick start above calls the check by hand, which is what a service
+without the adapter does. With the adapter, `Routes` runs the check before
+the handler and the handler cannot be reached without it. An adapter
+example is the next addition to this page.
 
 The full plan, with the reason for each design decision, is in
 [`docs/PLAN.md`](docs/PLAN.md).
@@ -328,6 +328,7 @@ crates/secure-api-actix/  the Actix Web adapter
   src/routes.rs       Routes: collects routes, registers one Actix resource per path
   src/public.rs       Routes::public
   src/authenticated.rs  Routes::authenticated
+  src/authorized.rs     Routes::authorized
   src/api_key_header.rs reads the key header of a request
   src/method.rs       core Method to Actix Method
 docs/PLAN.md        goal, decisions, progress, next steps
