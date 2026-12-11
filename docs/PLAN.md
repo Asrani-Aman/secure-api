@@ -60,8 +60,8 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 21h). All of it is for API keys. Every row but the last is
-in the core crate:
+Done (steps 1 to 21h, and 24a to 24c). All of it but the signed-token row is
+for API keys. Every row but the last is in the core crate:
 
 | Part | What exists |
 |---|---|
@@ -73,11 +73,12 @@ in the core crate:
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
+| Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. Nothing verifies a token yet |
 | Routes | `AuthorizedRoute<P, A>`, `AuthorizedResourceRoute<P, A, S>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 | Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller`. `Routes::authorized_resource(route, profile, store, handler)` does that for an `AuthorizedResourceRoute`, then reads the id from the path and runs `load_resource`; the handler receives the `AuthorizedCaller` and the resource |
 
-Tests, core: 48 unit + 16 doc with all features (stable and 1.88); 42 unit +
+Tests, core: 54 unit + 16 doc with all features (stable and 1.88); 42 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
 that pin the compile-time guarantees. Adapter: 14 unit + 7 doc; six of the doc tests are `compile_fail` tests.
 
@@ -111,8 +112,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | | **C. More mechanisms** (each starts with a study turn) | |
 | 24a | Study turn for signed tokens (JWT/JWS): what a token proves, how Hyperswitch uses it, which library. Findings are in "Step 24: signed tokens" below. Nothing added to the repository | Done |
 | 24b | Minimum Rust raised from 1.85 to 1.88 (root `Cargo.toml`, README), because the chosen token library needs it. The library itself is not added yet: see "Step 24: signed tokens" | Done |
-| 24c | `src/jwt/`, first type: the unverified token text (shape-checked, no `Clone`, redacted `Debug`), like `UnverifiedApiKey`. Needs no dependency | Next |
-| 24d | Add `jsonwebtoken` behind the `jwt` feature together with the first code that calls it: the signature and expiry check of an unverified token against the algorithm and key a profile names | Planned |
+| 24c | `UnverifiedJwt` and `JwtError` in `src/jwt/token.rs`, behind a new `jwt` feature that enables no dependency yet (`jwt = []`). `parse` accepts at most 8192 bytes, only the base64url alphabet and `.`, and exactly three non-empty parts. No `Clone`, redacted `Debug`, no method that reads the header or payload | Done |
+| 24d | Add `jsonwebtoken` to the `jwt` feature together with the first code that calls it: the signature and expiry check of an `UnverifiedJwt` against the algorithm and key a profile names | Next |
 | 24e | The token profile trait, the application's lookup from checked claims to an identity and a status, `verify_token` giving the same `VerifiedCaller<I>`, and the two request checks | Planned |
 | 24f | Adapter: the three methods accept a token profile as well. Decide the shared shape here and remove the wrapper that is repeated in three methods | Planned |
 | 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
@@ -426,6 +427,21 @@ minimum Rust of 1.88 (2026-12-11). The options compared:
   arrives with the step that needs it (step 24d).
 - `use_pem` (the library's only default feature) stays off until a profile
   needs a key from a PEM file.
+- **Names mirror `api_key`:** module `jwt`, `UnverifiedJwt`, `JwtError`,
+  later `verify_jwt` and `JwtAuthProfile`.
+- **The shape check never refuses what the library accepts, except by
+  length.** 14 odd inputs were given to a prototype of `parse` and to
+  `jsonwebtoken` 12.0.0 (scratch `jwt_study/shape12`): the library refuses
+  every input `parse` refuses. The library has no length limit; Actix
+  accepts up to 131,072 bytes of headers (`actix-http` 3.11.2,
+  `h1/decoder.rs`). 8192 is our choice, not a standard: a token with
+  Hyperswitch's claims is 377 bytes. It is a constant; a profile cannot
+  raise it yet.
+- An empty third part (`a.b.`) is refused as `NotThreeParts`. That is the
+  form of a token with no signature.
+- Reading the token out of `Authorization: Bearer ...` or a cookie is the
+  adapter's job (step 24f). Hyperswitch strips the exact prefix `Bearer `
+  and does not trim (`services/authentication.rs:6402`).
 - Two blanket impls of one trait (`impl<P: ApiKeyAuthProfile> T for P` and
   `impl<P: TokenProfile> T for P`) are rejected (E0119, stable and 1.85). A
   shared shape for step 24f needs another route: decide there.
@@ -516,7 +532,7 @@ minimum Rust of 1.88 (2026-12-11). The options compared:
 ```
 Cargo.toml               workspace: members, shared package fields, lint levels
 crates/secure-api/       the core crate; every `src/` path in this file is inside it
-  Cargo.toml             name, description, the optional `blake3` dependency
+  Cargo.toml             name, description, the `jwt` feature, the optional `blake3` dependency
 crates/secure-api-actix/ the Actix Web adapter; its files are listed at the end
 README.md                what the crate is, quick start, status
 docs/PLAN.md             this file
@@ -537,6 +553,8 @@ src/api_key/authenticate.rs  authenticate_api_key_request, ApiKeyAuthenticationE
 src/api_key/authorize.rs     authorize_api_key_request, ApiKeyAuthorizationError
 src/api_key/compile_fail_tests.rs   no code: compile_fail doc tests for the two request checks
 src/api_key/blake3_fingerprint.rs   Blake3Fingerprinter (feature `blake3`)
+src/jwt.rs               child module list and re-exports only (feature `jwt`)
+src/jwt/token.rs             UnverifiedJwt, JwtError
 
 crates/secure-api-actix/src/lib.rs      module list and re-exports only
 crates/secure-api-actix/src/method.rs   actix_method: core Method to Actix Method (private)

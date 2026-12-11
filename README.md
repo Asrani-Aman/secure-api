@@ -466,7 +466,8 @@ cases apart. Tell the caller no more than the status code.
 | Actix Web adapter: `Routes::authorized` also checks the route's action before the handler runs and gives the handler an `AuthorizedCaller` | Done |
 | Actix Web adapter: `Routes::authorized_resource` also loads the route's resource for the caller before the handler runs and gives the handler that resource | Done |
 | Route listing and start-up validation | Planned |
-| Signed tokens (JWT), HMAC signatures, encrypted tokens (JWE), mutual TLS | Planned |
+| Signed tokens (JWT): shape check of the token text (`jwt` feature). No token is verified yet | In progress |
+| HMAC signatures, encrypted tokens (JWE), mutual TLS | Planned |
 | Password sign-in | Planned |
 
 The full plan, with the reason for each design decision, is in
@@ -477,9 +478,11 @@ The full plan, with the reason for each design decision, is in
 - **No `unsafe` in this repository's code.** `unsafe_code = "forbid"` is set
   once for the workspace and applies to every target, tests included.
 - **The core crate has no dependencies by default.**
-- **One optional feature, `blake3`.** It adds `Blake3Fingerprinter`, a keyed
+- **Optional feature `blake3`.** It adds `Blake3Fingerprinter`, a keyed
   hash for API keys. The `blake3` crate uses `unsafe` internally; this crate
   still has none of its own.
+- **Optional feature `jwt`.** Signed tokens, in progress. It adds no
+  dependency yet.
 - **The Actix Web adapter is a separate crate.** Only it depends on
   `actix-web` (default features off). `actix-web` and most of the crates it
   builds on use `unsafe` internally; the adapter's own code has none.
@@ -501,6 +504,7 @@ cargo doc --no-deps --all-features --open
 Cargo.toml          workspace: member list, shared settings, the unsafe ban
 crates/secure-api/  the core library
   src/api_key/        API-key authentication: key, fingerprint, store, profile, checks
+  src/jwt/            signed tokens (feature `jwt`), in progress: UnverifiedJwt
   src/credential.rs   CredentialStatus, shared by every credential type
   src/caller.rs       VerifiedCaller
   src/action.rs       CallerPermissions, AuthorizedCaller
