@@ -2,7 +2,7 @@
 
 **API authentication and authorization for Rust services, checked by the compiler.**
 
-![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange)
+![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success)
 ![dependencies: none by default](https://img.shields.io/badge/dependencies-none%20by%20default-blue)
 ![status: early development](https://img.shields.io/badge/status-early%20development-yellow)
@@ -485,14 +485,14 @@ The full plan, with the reason for each design decision, is in
   builds on use `unsafe` internally; the adapter's own code has none.
 - **No async runtime.** The lookups are `async`, and the crate works with
   whichever runtime your service already uses.
-- **Minimum Rust version: 1.85.**
+- **Minimum Rust version: 1.88.**
 
 ## Development
 
 ```sh
 cargo fmt --check
 cargo test --all-features
-cargo +1.85.0 test --all-features
+cargo +1.88.0 test --all-features
 cargo clippy --all-features --all-targets
 cargo doc --no-deps --all-features --open
 ```

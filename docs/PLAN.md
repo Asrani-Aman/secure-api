@@ -15,8 +15,9 @@ Hyperswitch evidence, is in git history (`git show 9f8646c:docs/PLAN.md`).
 3. Run the checks listed under "Checks" to confirm the tree is healthy.
 4. Run `git status` to see what the owner has not committed yet.
 
-Rust is in `~/.cargo/bin`. Two toolchains are installed: current stable
-(1.100.0) and 1.85.0, the minimum version the crate declares.
+Rust is in `~/.cargo/bin`. The checks use two toolchains: current stable
+(1.100.0) and 1.88.0, the minimum version the crate declares. 1.84.0,
+1.85.0 and 1.93.0 are also installed.
 
 ## Goal
 
@@ -64,7 +65,7 @@ in the core crate:
 
 | Part | What exists |
 |---|---|
-| Crate | Edition 2021, minimum Rust 1.85, no dependencies by default, `unsafe` forbidden |
+| Crate | Edition 2021, minimum Rust 1.88, no dependencies by default, `unsafe` forbidden |
 | Unverified input | `UnverifiedApiKey`: shape-checked, no `Clone`, redacted `Debug` |
 | Fingerprint | `ApiKeyFingerprinter` trait; `Blake3Fingerprinter` behind the `blake3` feature |
 | Storage lookup | `ApiKeyStore` trait (async), `ApiKeyRecord` (identity, expiry, status), `Expiry`, `CredentialStatus` |
@@ -76,7 +77,7 @@ in the core crate:
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 | Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller`. `Routes::authorized_resource(route, profile, store, handler)` does that for an `AuthorizedResourceRoute`, then reads the id from the path and runs `load_resource`; the handler receives the `AuthorizedCaller` and the resource |
 
-Tests, core: 48 unit + 16 doc with all features (stable and 1.85); 42 unit +
+Tests, core: 48 unit + 16 doc with all features (stable and 1.88); 42 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
 that pin the compile-time guarantees. Adapter: 14 unit + 7 doc; six of the doc tests are `compile_fail` tests.
 
@@ -108,7 +109,13 @@ Hyperswitch routes starts only after that (owner's decision).
 | 21h-3 | `compile_fail` tests for the two rules that protect a check: an `AuthorizedResourceRoute` given to `Routes::authorized`, and a value of another storage given to `Routes::authorized_resource` (one `E0308` each, stable and 1.85). Known limits recorded | Done |
 | 21h-4 | README: four kinds of route, a `ResourceStore` step in the quick start, both payment routes are `AuthorizedResourceRoute`s added with `Routes::authorized_resource`, the two new compile errors, a note that the id type must match the path's parameters. The id is a wrapper type `PaymentId(u64)`, so the Actix section asks the reader for `serde` with `derive` (the reader's dependency, not this repository's) | Done |
 | | **C. More mechanisms** (each starts with a study turn) | |
-| 24 | Signed token (JWT/JWS); how a route accepts more than one mechanism; the exactly-one-credential rule. Starts with a study turn. Revisit the wrapper that is repeated in three adapter methods | Next |
+| 24a | Study turn for signed tokens (JWT/JWS): what a token proves, how Hyperswitch uses it, which library. Findings are in "Step 24: signed tokens" below. Nothing added to the repository | Done |
+| 24b | Minimum Rust raised from 1.85 to 1.88 (root `Cargo.toml`, README), because the chosen token library needs it. The library itself is not added yet: see "Step 24: signed tokens" | Done |
+| 24c | `src/jwt/`, first type: the unverified token text (shape-checked, no `Clone`, redacted `Debug`), like `UnverifiedApiKey`. Needs no dependency | Next |
+| 24d | Add `jsonwebtoken` behind the `jwt` feature together with the first code that calls it: the signature and expiry check of an unverified token against the algorithm and key a profile names | Planned |
+| 24e | The token profile trait, the application's lookup from checked claims to an identity and a status, `verify_token` giving the same `VerifiedCaller<I>`, and the two request checks | Planned |
+| 24f | Adapter: the three methods accept a token profile as well. Decide the shared shape here and remove the wrapper that is repeated in three methods | Planned |
+| 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
 | 26 | Encrypted token (JWE around a JWS) | Planned |
 | 27 | Mutual TLS | Planned |
@@ -268,6 +275,11 @@ Dependencies and tests:
   pick the newest versions that build on our minimum, 1.85 (it picks
   4.12.1). Checked in a scratch copy on both toolchains. It affects only
   this repository's lock file, not a service that uses the library.
+- **Minimum Rust 1.88** (owner's yes, 2026-12-11; step 24b). Reason:
+  `jsonwebtoken` 12 declares 1.88, and one minimum for the workspace keeps
+  one check command. The lock file was left as it was, so the adapter is
+  still tested against `actix-web` 4.12.1; a `cargo update` would now pick
+  4.17.0 (dry run). Hyperswitch needs 1.94.1, so it loses nothing.
 - **Routes are collected, then registered one Actix resource per path**
   (owner's yes, 2026-12-10; step 21d). Reason: Actix answers 405 with an
   `Allow` header only when all the methods of a path live in one resource,
@@ -351,6 +363,72 @@ Proposed by the assistant, waiting for the owner's yes at the step named:
   back from one mechanism to another (step 24).
 - The adapter captures the exact body bytes once, only for routes whose
   mechanism signs the body (step 25).
+
+## Step 24: signed tokens (study of 2026-12-10)
+
+Verified in scratch crates (`jwt_study/`), the crates.io index, the RustSec
+advisory database and the library's source. Nothing is in the repository yet.
+
+Shape proposed for the core (not built):
+
+- Token text → signature check with the algorithm and key the profile
+  names, never the algorithm the token names → expiry check → the
+  application's lookup turns the claims into an identity and a
+  `CredentialStatus` → the same `VerifiedCaller<I>`. The action and resource
+  checks are reused unchanged.
+- The code lives in the core crate behind a `jwt` feature. Reason:
+  `VerifiedCaller::new` is `pub(crate)`, so another crate cannot create a
+  verified caller, and that rule stays.
+- The lookup after the signature check is a required part of the profile,
+  and the library always calls it. Reason: a valid signature says nothing
+  about a user who was removed after the token was issued. Hyperswitch
+  calls its blacklist check by hand in 28 places.
+
+Library: the owner chose `jsonwebtoken` 12.0.0 with `rust_crypto` and a
+minimum Rust of 1.88 (2026-12-11). The options compared:
+
+| Option | Minimum Rust | Packages | Verified facts |
+|---|---|---|---|
+| `jsonwebtoken` 12.0.0, `rust_crypto` (chosen) | 1.88 | 62 | Pure Rust. No advisory matches the resolved versions. Released 2026-11-13. Rejects an empty secret |
+| `jsonwebtoken` 10.3.0, `rust_crypto` | 1.85 | 67 | Resolves `rsa` 0.9.10 (RUSTSEC-2023-0071) and `curve25519-dalek` 4.1.3 (RUSTSEC-2026-0620); we would not call either, but an audit reports them |
+| `jsonwebtoken` 10.3.0, `aws_lc_rs` | 1.85 | 27 | No advisory matches. Builds AWS's C library (`aws-lc-sys`, about 11,000 `unsafe` lines by text scan) |
+| `jsonwebtoken` 9.3.1 (what Hyperswitch locks) | 1.73 | 21 | Old major line on `ring` (C and assembly) |
+| Own HS256 on `hmac` + `sha2` | 1.85 | 19 | We would own the token parsing; against "use established libraries" |
+
+- `jsonwebtoken` itself has no `unsafe` line (9.3.1, 10.3.0, 12.0.0, text
+  scan) but does not forbid it. In the 12.0.0 tree 30 of 62 packages contain
+  the keyword (`libc`, `memchr`, `getrandom`, `sha2` lead).
+- Its features are all-or-nothing: `rust_crypto` brings RSA, ECDSA and
+  EdDSA code even when only HS256 is used.
+- Version 10 and later pick the cryptography backend per process. With
+  both backend features on, or neither, the first sign or verify panics at
+  run time. 12.0.0 has `CryptoProvider::try_get_default()`, so the check
+  can return an error at start-up instead.
+- Run on 12.0.0 (stable, 1.93.0) and 10.3.0 (1.85.0) with
+  `Validation::new(Algorithm::HS256)`: a wrong secret, a changed payload,
+  `alg: none`, an HS384 token, a token without `exp` and plain text are all
+  refused; a token made by 9.3.1 the way Hyperswitch makes it is accepted.
+  A token that expired 30 seconds ago is accepted: the default leeway is 60
+  seconds. Set it on purpose in the profile.
+- With `rust-version = "1.85"` and an optional `jsonwebtoken` 12, the crate
+  builds on 1.85 with the feature off and fails with it on. One minimum for
+  the whole workspace (1.88) is simpler than a minimum per feature.
+- Tried in this workspace on 2026-12-11, then taken out again. The lines for
+  `crates/secure-api/Cargo.toml` are
+  `[features] jwt = ["dep:jsonwebtoken"]` and
+  `jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"], optional = true }`.
+  They add 55 packages to `Cargo.lock` and change none; the tree is the 62
+  packages of the study, except that `cpufeatures` stays at the 0.3.1 the
+  lock file already had. All checks pass on stable and 1.88.0, and the core
+  without features still builds no dependency. Taken out because no code
+  calls the library yet: current stable Cargo warns
+  (`cargo::unused_dependencies`), and the working rule says a dependency
+  arrives with the step that needs it (step 24d).
+- `use_pem` (the library's only default feature) stays off until a profile
+  needs a key from a PEM file.
+- Two blanket impls of one trait (`impl<P: ApiKeyAuthProfile> T for P` and
+  `impl<P: TokenProfile> T for P`) are rejected (E0119, stable and 1.85). A
+  shared shape for step 24f needs another route: decide there.
 
 ## Known limits and open questions
 
@@ -491,7 +569,7 @@ each command covers every crate in `crates/`:
 cargo fmt --check
 cargo test
 cargo test --all-features
-cargo +1.85.0 test --all-features
+cargo +1.88.0 test --all-features
 cargo clippy --all-features --all-targets
 cargo doc --no-deps --all-features
 ```
@@ -523,3 +601,17 @@ Kept short so the facts are not looked up twice. Source: the clone at
 - Connector webhooks may be processed, under a rate limit, when signature
   verification fails and is not mandatory. Not modelled here.
 - Revoking a key deletes its row, so its store would always report `Active`.
+- Tokens (`services/authentication.rs`, `services/jwt.rs`): `jsonwebtoken`
+  9.3.1, HS256 with one shared secret (`jwt_secret`), lifetime 2 days.
+  Claims: user, merchant, role, org, profile, optional tenant, `exp`. Read
+  from `Authorization: Bearer`, or from the `login_token` cookie when
+  `force_cookies` is on.
+- After the signature check, `JWTAuth` (line 5023) checks the user and role
+  blacklist in Redis, the tenant, the role's permission, then loads the
+  merchant and profile. The blacklist check is called by hand in 28 places.
+- "API key or token" is `auth_type(default, jwt, headers)` (line 6468), 183
+  calls under `routes/`. It picks the token when `Authorization` starts
+  with `Bearer`, or when there is no `Authorization` and the cookie has
+  `login_token`. A request with both an API key and a token is not refused:
+  the token wins. Whether real clients send both is unknown; look before
+  migrating, because our rule refuses such a request.
