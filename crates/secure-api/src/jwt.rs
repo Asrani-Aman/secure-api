@@ -13,6 +13,7 @@
 
 mod authenticate;
 mod authorize;
+mod compile_fail_tests;
 mod key;
 mod profile;
 mod store;

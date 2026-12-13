@@ -15,6 +15,10 @@ use super::{JwtCallerStore, JwtVerificationKey};
 /// is valid, so an implementation cannot skip or replace the check: that
 /// stays in [`verify_jwt`](super::verify_jwt).
 ///
+/// The storage must return the identity the profile declares. A profile for
+/// users whose storage returns administrators does not compile; the test is
+/// in `src/jwt/compile_fail_tests.rs`.
+///
 /// # Example
 ///
 /// A profile for dashboard users, one route that any signed-in user may

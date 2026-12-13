@@ -60,7 +60,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 21h, and 24a to 24e-3). All of it but the signed-token row is
+Done (steps 1 to 21h, and 24a to 24e-4). All of it but the signed-token row is
 for API keys. Every row but the last is in the core crate:
 
 | Part | What exists |
@@ -73,13 +73,13 @@ for API keys. Every row but the last is in the core crate:
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
-| Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. `JwtVerificationKey::hs256(secret)`: key and algorithm together, secret of 32 bytes or more, redacted `Debug`; `with_expiry_leeway(duration)`: 0 by default, at most 300 seconds. `JwtCallerStore` (async): the application's lookup from checked claims to a `JwtCallerRecord` (identity, status). `verify_jwt(token, key, store)`: algorithm, signature and expiry, then the lookup, then the status; gives a `VerifiedCaller<I>`. `JwtAuthProfile`: one kind of token caller (identity, store, name, verification key). `authenticate_jwt_request` and `authorize_jwt_request`: the request checks for `AuthenticatedRoute` and `AuthorizedRoute`, same shape as the API key ones. No resource check, `compile_fail` tests or adapter support yet |
+| Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. `JwtVerificationKey::hs256(secret)`: key and algorithm together, secret of 32 bytes or more, redacted `Debug`; `with_expiry_leeway(duration)`: 0 by default, at most 300 seconds. `JwtCallerStore` (async): the application's lookup from checked claims to a `JwtCallerRecord` (identity, status). `verify_jwt(token, key, store)`: algorithm, signature and expiry, then the lookup, then the status; gives a `VerifiedCaller<I>`. `JwtAuthProfile`: one kind of token caller (identity, store, name, verification key). `authenticate_jwt_request` and `authorize_jwt_request`: the request checks for `AuthenticatedRoute` and `AuthorizedRoute`, same shape as the API key ones; their compile-time rules are pinned in `jwt/compile_fail_tests.rs`. No adapter support yet |
 | Routes | `AuthorizedRoute<P, A>`, `AuthorizedResourceRoute<P, A, S>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 | Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller`. `Routes::authorized_resource(route, profile, store, handler)` does that for an `AuthorizedResourceRoute`, then reads the id from the path and runs `load_resource`; the handler receives the `AuthorizedCaller` and the resource |
 
-Tests, core: 75 unit + 18 doc with all features (stable and 1.88); 42 unit +
-16 doc without features. Eleven of the doc tests are `compile_fail` tests
+Tests, core: 75 unit + 23 doc with all features (stable and 1.88); 42 unit +
+16 doc without features. Sixteen of the doc tests (eleven without features) are `compile_fail` tests
 that pin the compile-time guarantees. Adapter: 14 unit + 7 doc; six of the doc tests are `compile_fail` tests.
 
 ## Next steps
@@ -117,8 +117,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 24e | `JwtCallerStore` and `JwtCallerRecord` in `src/jwt/store.rs`; public `verify_jwt` and `JwtVerificationError` in `src/jwt/verify.rs`. `JwtKeyError` is `#[non_exhaustive]`. Decisions are in "Step 24: signed tokens" | Done |
 | 24e-2 | Expiry leeway made a setting of the key: `JwtVerificationKey::with_expiry_leeway`, 0 by default, at most 300 seconds, `JwtKeyError::LeewayTooLong`. `serde` with `derive` added as a dev-dependency for a doc example on `JwtCallerStore` | Done |
 | 24e-3 | Token profile trait `JwtAuthProfile` in `src/jwt/profile.rs`; `authenticate_jwt_request` with `JwtAuthenticationError` in `src/jwt/authenticate.rs`; `authorize_jwt_request` with `JwtAuthorizationError` in `src/jwt/authorize.rs`; shared test stand-ins in `src/jwt/test_support.rs`. Decisions are in "Step 24: signed tokens" | Done |
-| 24e-4 | `compile_fail` tests for the token request checks in `src/jwt/compile_fail_tests.rs` (wrong profile, wrong route type, authenticated-only caller where an authorized one is required), each checked to give one E0308 | Next |
-| 24f | Adapter: the three methods accept a token profile as well. Decide the shared shape here and remove the wrapper that is repeated in three methods | Planned |
+| 24e-4 | `src/jwt/compile_fail_tests.rs`: five `compile_fail` tests for the token profile and request checks. Decisions are in "Step 24: signed tokens" | Done |
+| 24f | Adapter: the three methods accept a token profile as well. Decide the shared shape here and remove the wrapper that is repeated in three methods | Next |
 | 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
 | 26 | Encrypted token (JWE around a JWS) | Planned |
@@ -532,6 +532,21 @@ minimum Rust of 1.88 (2026-12-11). The options compared:
     signed itself; a profile of another type, an `AuthenticatedRoute`
     given to `authorize_jwt_request`, and a `VerifiedCaller` given where
     an `AuthorizedCaller` is required each fail with one E0308.
+- **Step 24e-4, what was built and why:**
+  - Five `compile_fail` tests: the wrong profile and the wrong route type
+    for each of the two request checks (one `E0308` each), and a profile
+    whose storage returns another identity (one `E0271`). Each was built
+    in a scratch crate on stable and 1.88, and each compiles once its one
+    fault is removed.
+  - Not tested: a `PublicRoute` given to `authorize_jwt_request` (refusing
+    it protects nothing), and a `VerifiedCaller` given where an
+    `AuthorizedCaller` is required (two different structs).
+  - **Found for 24g:** a route's type names a profile, not a mechanism. A
+    struct that implements both `ApiKeyAuthProfile` and `JwtAuthProfile`
+    is accepted by both request checks for the same route (checked in
+    scratch `both_profiles`). A profile of one mechanism is refused by the
+    other's check (`E0277`). "Key or token" must not be built by putting
+    both traits on one struct and letting the caller of the check choose.
 - **Names mirror `api_key`:** module `jwt`, `UnverifiedJwt`, `JwtError`,
   `JwtCallerStore`, `verify_jwt`, `JwtAuthProfile`,
   `authenticate_jwt_request`, `authorize_jwt_request`.
@@ -668,6 +683,7 @@ src/jwt/profile.rs           JwtAuthProfile
 src/jwt/authenticate.rs      authenticate_jwt_request, JwtAuthenticationError
 src/jwt/authorize.rs         authorize_jwt_request, JwtAuthorizationError
 src/jwt/test_support.rs      stand-ins shared by the jwt unit tests (test builds only)
+src/jwt/compile_fail_tests.rs   no code: tests for what must not compile
 
 crates/secure-api-actix/src/lib.rs      module list and re-exports only
 crates/secure-api-actix/src/method.rs   actix_method: core Method to Actix Method (private)

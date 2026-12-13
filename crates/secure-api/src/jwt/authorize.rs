@@ -44,6 +44,17 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for JwtAuthorizationError<E
 /// an argument.
 ///
 /// The example at [`JwtAuthProfile`] calls this function.
+///
+/// # What does not compile
+///
+/// - Checking a route with a profile other than the one the route's type
+///   names, even when the two profiles share their storage type and their
+///   identity type.
+/// - Passing an [`AuthenticatedRoute`](crate::route::AuthenticatedRoute),
+///   which declares no action. It goes through
+///   [`authenticate_jwt_request`](super::authenticate_jwt_request).
+///
+/// Each rule has a test in `src/jwt/compile_fail_tests.rs`.
 pub async fn authorize_jwt_request<P, A>(
     route: &AuthorizedRoute<P, A>,
     profile: &P,
