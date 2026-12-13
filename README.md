@@ -466,7 +466,7 @@ cases apart. Tell the caller no more than the status code.
 | Actix Web adapter: `Routes::authorized` also checks the route's action before the handler runs and gives the handler an `AuthorizedCaller` | Done |
 | Actix Web adapter: `Routes::authorized_resource` also loads the route's resource for the caller before the handler runs and gives the handler that resource | Done |
 | Route listing and start-up validation | Planned |
-| Signed tokens (JWT, `jwt` feature): `verify_jwt` checks a token against a `JwtVerificationKey` (HS256, secret of 32 bytes or more; a token is refused from its expiry time, or up to 300 seconds later when the key is given a leeway), asks your `JwtCallerStore` for the caller, and gives a `VerifiedCaller`. No profile, route check or adapter support for tokens yet | In progress |
+| Signed tokens (JWT, `jwt` feature): `verify_jwt` checks a token against a `JwtVerificationKey` (HS256, secret of 32 bytes or more; a token is refused from its expiry time, or up to 300 seconds later when the key is given a leeway), asks your `JwtCallerStore` for the caller, and gives a `VerifiedCaller`. A `JwtAuthProfile` groups the key and the store for one kind of caller; `authenticate_jwt_request` and `authorize_jwt_request` check a request against an `AuthenticatedRoute` or an `AuthorizedRoute`. No adapter support for tokens yet | In progress |
 | HMAC signatures, encrypted tokens (JWE), mutual TLS | Planned |
 | Password sign-in | Planned |
 
@@ -506,7 +506,7 @@ cargo doc --no-deps --all-features --open
 Cargo.toml          workspace: member list, shared settings, the unsafe ban
 crates/secure-api/  the core library
   src/api_key/        API-key authentication: key, fingerprint, store, profile, checks
-  src/jwt/            signed tokens (feature `jwt`), in progress: UnverifiedJwt, JwtVerificationKey, JwtCallerStore, verify_jwt
+  src/jwt/            signed tokens (feature `jwt`), in progress: UnverifiedJwt, JwtVerificationKey, JwtCallerStore, verify_jwt, JwtAuthProfile, authenticate_jwt_request, authorize_jwt_request
   src/credential.rs   CredentialStatus, shared by every credential type
   src/caller.rs       VerifiedCaller
   src/action.rs       CallerPermissions, AuthorizedCaller

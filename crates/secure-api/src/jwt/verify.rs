@@ -117,41 +117,21 @@ fn checked_claims<C: DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use jsonwebtoken::{get_current_timestamp, Algorithm, EncodingKey, Header};
+    use jsonwebtoken::{get_current_timestamp, Algorithm};
 
     use super::*;
+    use crate::jwt::test_support::{
+        claims, in_one_hour, sign, token_for, Claims, TwoUserStore, SECRET,
+    };
     use crate::jwt::JwtCallerRecord;
     use crate::test_support::run_ready;
 
-    const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
     const OTHER_SECRET: &[u8] = b"fedcba9876543210fedcba9876543210";
-
-    /// Claims for these tests: every value is a number, so no claims struct
-    /// is needed yet.
-    type Claims = BTreeMap<String, u64>;
-
-    fn claims(entries: &[(&str, u64)]) -> Claims {
-        entries
-            .iter()
-            .map(|(name, value)| (name.to_string(), *value))
-            .collect()
-    }
-
-    fn sign(algorithm: Algorithm, secret: &[u8], claims: &Claims) -> UnverifiedJwt {
-        let key = EncodingKey::from_secret(secret).unwrap();
-        let text = jsonwebtoken::encode(&Header::new(algorithm), claims, &key).unwrap();
-        UnverifiedJwt::parse(&text).unwrap()
-    }
 
     fn check(token: &UnverifiedJwt) -> Result<Claims, TokenCheckError> {
         checked_claims(token, &JwtVerificationKey::hs256(SECRET).unwrap())
-    }
-
-    fn in_one_hour() -> u64 {
-        get_current_timestamp() + 3600
     }
 
     #[test]
@@ -224,28 +204,6 @@ mod tests {
         assert_eq!(check(&token), Err(TokenCheckError::Invalid));
     }
 
-    /// Stand-in storage: user 7 is active, user 8 is revoked, and there is
-    /// no other user.
-    struct TwoUserStore;
-
-    impl JwtCallerStore for TwoUserStore {
-        type Claims = Claims;
-        type Identity = String;
-        type Error = String;
-
-        async fn find(&self, claims: Claims) -> Result<Option<JwtCallerRecord<String>>, String> {
-            let status = match claims.get("user").copied() {
-                Some(7) => CredentialStatus::Active,
-                Some(8) => CredentialStatus::Revoked,
-                _ => return Ok(None),
-            };
-            Ok(Some(JwtCallerRecord {
-                identity: format!("user_{}", claims["user"]),
-                status,
-            }))
-        }
-    }
-
     /// Stand-in storage whose every lookup fails.
     struct BrokenStore;
 
@@ -257,15 +215,6 @@ mod tests {
         async fn find(&self, _claims: Claims) -> Result<Option<JwtCallerRecord<String>>, String> {
             Err("database unreachable".to_owned())
         }
-    }
-
-    /// A token for `user` that passes the check against `SECRET`.
-    fn token_for(user: u64) -> UnverifiedJwt {
-        sign(
-            Algorithm::HS256,
-            SECRET,
-            &claims(&[("exp", in_one_hour()), ("user", user)]),
-        )
     }
 
     fn verify<S: JwtCallerStore>(
@@ -280,7 +229,7 @@ mod tests {
     fn a_good_token_of_an_active_caller_gives_that_caller() {
         let caller = verify(&token_for(7), &TwoUserStore).unwrap();
 
-        assert_eq!(caller.identity(), "user_7");
+        assert_eq!(caller.identity().name, "user_7");
     }
 
     #[test]

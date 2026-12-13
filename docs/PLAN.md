@@ -60,7 +60,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 21h, and 24a to 24e). All of it but the signed-token row is
+Done (steps 1 to 21h, and 24a to 24e-3). All of it but the signed-token row is
 for API keys. Every row but the last is in the core crate:
 
 | Part | What exists |
@@ -73,12 +73,12 @@ for API keys. Every row but the last is in the core crate:
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
-| Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. `JwtVerificationKey::hs256(secret)`: key and algorithm together, secret of 32 bytes or more, redacted `Debug`; `with_expiry_leeway(duration)`: 0 by default, at most 300 seconds. `JwtCallerStore` (async): the application's lookup from checked claims to a `JwtCallerRecord` (identity, status). `verify_jwt(token, key, store)`: algorithm, signature and expiry, then the lookup, then the status; gives a `VerifiedCaller<I>`. No profile, request check or adapter support yet |
+| Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. `JwtVerificationKey::hs256(secret)`: key and algorithm together, secret of 32 bytes or more, redacted `Debug`; `with_expiry_leeway(duration)`: 0 by default, at most 300 seconds. `JwtCallerStore` (async): the application's lookup from checked claims to a `JwtCallerRecord` (identity, status). `verify_jwt(token, key, store)`: algorithm, signature and expiry, then the lookup, then the status; gives a `VerifiedCaller<I>`. `JwtAuthProfile`: one kind of token caller (identity, store, name, verification key). `authenticate_jwt_request` and `authorize_jwt_request`: the request checks for `AuthenticatedRoute` and `AuthorizedRoute`, same shape as the API key ones. No resource check, `compile_fail` tests or adapter support yet |
 | Routes | `AuthorizedRoute<P, A>`, `AuthorizedResourceRoute<P, A, S>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 | Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller`. `Routes::authorized_resource(route, profile, store, handler)` does that for an `AuthorizedResourceRoute`, then reads the id from the path and runs `load_resource`; the handler receives the `AuthorizedCaller` and the resource |
 
-Tests, core: 68 unit + 17 doc with all features (stable and 1.88); 42 unit +
+Tests, core: 75 unit + 18 doc with all features (stable and 1.88); 42 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
 that pin the compile-time guarantees. Adapter: 14 unit + 7 doc; six of the doc tests are `compile_fail` tests.
 
@@ -116,7 +116,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 24d | `jsonwebtoken` 12.0.0 and `serde` added to the `jwt` feature. `JwtVerificationKey` and `JwtKeyError` in `src/jwt/key.rs`; private `checked_claims` in `src/jwt/verify.rs` (algorithm, signature, expiry). Decisions are in "Step 24: signed tokens" | Done |
 | 24e | `JwtCallerStore` and `JwtCallerRecord` in `src/jwt/store.rs`; public `verify_jwt` and `JwtVerificationError` in `src/jwt/verify.rs`. `JwtKeyError` is `#[non_exhaustive]`. Decisions are in "Step 24: signed tokens" | Done |
 | 24e-2 | Expiry leeway made a setting of the key: `JwtVerificationKey::with_expiry_leeway`, 0 by default, at most 300 seconds, `JwtKeyError::LeewayTooLong`. `serde` with `derive` added as a dev-dependency for a doc example on `JwtCallerStore` | Done |
-| 24e-3 | Token profile trait `JwtAuthProfile` (identity, store, name, verification key) and the two request checks `authenticate_jwt_request` and `authorize_jwt_request`, with their error types. They will repeat the shape of the API key versions; the shared shape is decided in 24f | Next |
+| 24e-3 | Token profile trait `JwtAuthProfile` in `src/jwt/profile.rs`; `authenticate_jwt_request` with `JwtAuthenticationError` in `src/jwt/authenticate.rs`; `authorize_jwt_request` with `JwtAuthorizationError` in `src/jwt/authorize.rs`; shared test stand-ins in `src/jwt/test_support.rs`. Decisions are in "Step 24: signed tokens" | Done |
+| 24e-4 | `compile_fail` tests for the token request checks in `src/jwt/compile_fail_tests.rs` (wrong profile, wrong route type, authenticated-only caller where an authorized one is required), each checked to give one E0308 | Next |
 | 24f | Adapter: the three methods accept a token profile as well. Decide the shared shape here and remove the wrapper that is repeated in three methods | Planned |
 | 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
@@ -508,8 +509,32 @@ minimum Rust of 1.88 (2026-12-11). The options compared:
     so `cargo test` without features now builds `serde`, `serde_derive`,
     `syn`, `quote`, `proc-macro2` and `unicode-ident`.
   - `JwtCallerStore` has a doc example with a derived claims struct.
+- **Step 24e-3, what was built and why:**
+  - `JwtAuthProfile` has an identity, a store, a name and
+    `verification_key()`. It has no item for where the token sits in a
+    request (API keys have `HEADER`): `Authorization: Bearer` or a cookie
+    is decided with the adapter in 24f.
+  - `presented_token` is the token text alone. A text that still has
+    `Bearer ` in front is refused as `MalformedToken(InvalidCharacter)`,
+    because a space is not in the token alphabet.
+  - The two request checks and their error types repeat the API key ones
+    line for line. That is known duplication, kept until 24f decides the
+    shared shape. The core functions stay either way: they are the checks
+    an application without the adapter calls.
+  - A route with a resource check needs no third function:
+    `authorize_jwt_request` takes `route.authorization()`, then
+    `load_resource` runs, as the adapter already does for API keys
+    (`authorized_resource.rs`).
+  - Shared test stand-ins (`sign`, `token_for`, `TwoUserStore`,
+    `UserTokens`) are in `jwt/test_support.rs`; `verify.rs` uses them too.
+  - Checked from an application outside the crate (scratch
+    `jwt_study/outside`, `profile_app`): both checks pass with a token it
+    signed itself; a profile of another type, an `AuthenticatedRoute`
+    given to `authorize_jwt_request`, and a `VerifiedCaller` given where
+    an `AuthorizedCaller` is required each fail with one E0308.
 - **Names mirror `api_key`:** module `jwt`, `UnverifiedJwt`, `JwtError`,
-  `JwtCallerStore`, `verify_jwt`, later `JwtAuthProfile`.
+  `JwtCallerStore`, `verify_jwt`, `JwtAuthProfile`,
+  `authenticate_jwt_request`, `authorize_jwt_request`.
 - **The shape check never refuses what the library accepts, except by
   length.** 14 odd inputs were given to a prototype of `parse` and to
   `jsonwebtoken` 12.0.0 (scratch `jwt_study/shape12`): the library refuses
@@ -639,6 +664,10 @@ src/jwt/token.rs             UnverifiedJwt, JwtError
 src/jwt/key.rs               JwtVerificationKey, JwtKeyError
 src/jwt/store.rs             JwtCallerStore, JwtCallerRecord
 src/jwt/verify.rs            verify_jwt, JwtVerificationError; checked_claims and TokenCheckError (private)
+src/jwt/profile.rs           JwtAuthProfile
+src/jwt/authenticate.rs      authenticate_jwt_request, JwtAuthenticationError
+src/jwt/authorize.rs         authorize_jwt_request, JwtAuthorizationError
+src/jwt/test_support.rs      stand-ins shared by the jwt unit tests (test builds only)
 
 crates/secure-api-actix/src/lib.rs      module list and re-exports only
 crates/secure-api-actix/src/method.rs   actix_method: core Method to Actix Method (private)
