@@ -8,10 +8,12 @@ rust-version.workspace = true
 repository.workspace = true
 
 [features]
-jwt = []
+jwt = ["dep:jsonwebtoken", "dep:serde"]
 
 [dependencies]
 blake3 = { version = "1.8.2", default-features = false, optional = true }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"], optional = true }
+serde = { version = "1.0.228", default-features = false, optional = true }
 
 [lints]
 workspace = true

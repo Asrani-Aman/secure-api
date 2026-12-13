@@ -466,7 +466,7 @@ cases apart. Tell the caller no more than the status code.
 | Actix Web adapter: `Routes::authorized` also checks the route's action before the handler runs and gives the handler an `AuthorizedCaller` | Done |
 | Actix Web adapter: `Routes::authorized_resource` also loads the route's resource for the caller before the handler runs and gives the handler that resource | Done |
 | Route listing and start-up validation | Planned |
-| Signed tokens (JWT): shape check of the token text (`jwt` feature). No token is verified yet | In progress |
+| Signed tokens (JWT, `jwt` feature): `verify_jwt` checks a token against a `JwtVerificationKey` (HS256, secret of 32 bytes or more), asks your `JwtCallerStore` for the caller, and gives a `VerifiedCaller`. No profile, route check or adapter support for tokens yet | In progress |
 | HMAC signatures, encrypted tokens (JWE), mutual TLS | Planned |
 | Password sign-in | Planned |
 
@@ -481,8 +481,10 @@ The full plan, with the reason for each design decision, is in
 - **Optional feature `blake3`.** It adds `Blake3Fingerprinter`, a keyed
   hash for API keys. The `blake3` crate uses `unsafe` internally; this crate
   still has none of its own.
-- **Optional feature `jwt`.** Signed tokens, in progress. It adds no
-  dependency yet.
+- **Optional feature `jwt`.** Signed tokens, in progress. It adds
+  `jsonwebtoken` (default features off, `rust_crypto` backend) and `serde`.
+  `jsonwebtoken` has no `unsafe` in its own source; `serde` and many of the
+  crates under `jsonwebtoken` do. This crate still has none of its own.
 - **The Actix Web adapter is a separate crate.** Only it depends on
   `actix-web` (default features off). `actix-web` and most of the crates it
   builds on use `unsafe` internally; the adapter's own code has none.
@@ -504,7 +506,7 @@ cargo doc --no-deps --all-features --open
 Cargo.toml          workspace: member list, shared settings, the unsafe ban
 crates/secure-api/  the core library
   src/api_key/        API-key authentication: key, fingerprint, store, profile, checks
-  src/jwt/            signed tokens (feature `jwt`), in progress: UnverifiedJwt
+  src/jwt/            signed tokens (feature `jwt`), in progress: UnverifiedJwt, JwtVerificationKey, JwtCallerStore, verify_jwt
   src/credential.rs   CredentialStatus, shared by every credential type
   src/caller.rs       VerifiedCaller
   src/action.rs       CallerPermissions, AuthorizedCaller

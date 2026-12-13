@@ -60,7 +60,7 @@ Each guarantee sits at the earliest stage that can see a violation:
 
 ## Progress
 
-Done (steps 1 to 21h, and 24a to 24c). All of it but the signed-token row is
+Done (steps 1 to 21h, and 24a to 24e). All of it but the signed-token row is
 for API keys. Every row but the last is in the core crate:
 
 | Part | What exists |
@@ -69,16 +69,16 @@ for API keys. Every row but the last is in the core crate:
 | Unverified input | `UnverifiedApiKey`: shape-checked, no `Clone`, redacted `Debug` |
 | Fingerprint | `ApiKeyFingerprinter` trait; `Blake3Fingerprinter` behind the `blake3` feature |
 | Storage lookup | `ApiKeyStore` trait (async), `ApiKeyRecord` (identity, expiry, status), `Expiry`, `CredentialStatus` |
-| Verification | `verify_api_key`: the only code that creates a `VerifiedCaller<I>` |
+| Verification | `verify_api_key` creates a `VerifiedCaller<I>`. With the `jwt` feature `verify_jwt` does too; nothing else can |
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
-| Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. Nothing verifies a token yet |
+| Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. `JwtVerificationKey::hs256(secret)`: key and algorithm together, secret of 32 bytes or more, redacted `Debug`. `JwtCallerStore` (async): the application's lookup from checked claims to a `JwtCallerRecord` (identity, status). `verify_jwt(token, key, store)`: algorithm, signature and expiry, then the lookup, then the status; gives a `VerifiedCaller<I>`. No profile, request check or adapter support yet |
 | Routes | `AuthorizedRoute<P, A>`, `AuthorizedResourceRoute<P, A, S>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 | Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller`. `Routes::authorized_resource(route, profile, store, handler)` does that for an `AuthorizedResourceRoute`, then reads the id from the path and runs `load_resource`; the handler receives the `AuthorizedCaller` and the resource |
 
-Tests, core: 54 unit + 16 doc with all features (stable and 1.88); 42 unit +
+Tests, core: 66 unit + 16 doc with all features (stable and 1.88); 42 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
 that pin the compile-time guarantees. Adapter: 14 unit + 7 doc; six of the doc tests are `compile_fail` tests.
 
@@ -113,8 +113,9 @@ Hyperswitch routes starts only after that (owner's decision).
 | 24a | Study turn for signed tokens (JWT/JWS): what a token proves, how Hyperswitch uses it, which library. Findings are in "Step 24: signed tokens" below. Nothing added to the repository | Done |
 | 24b | Minimum Rust raised from 1.85 to 1.88 (root `Cargo.toml`, README), because the chosen token library needs it. The library itself is not added yet: see "Step 24: signed tokens" | Done |
 | 24c | `UnverifiedJwt` and `JwtError` in `src/jwt/token.rs`, behind a new `jwt` feature that enables no dependency yet (`jwt = []`). `parse` accepts at most 8192 bytes, only the base64url alphabet and `.`, and exactly three non-empty parts. No `Clone`, redacted `Debug`, no method that reads the header or payload | Done |
-| 24d | Add `jsonwebtoken` to the `jwt` feature together with the first code that calls it: the signature and expiry check of an `UnverifiedJwt` against the algorithm and key a profile names | Next |
-| 24e | The token profile trait, the application's lookup from checked claims to an identity and a status, `verify_token` giving the same `VerifiedCaller<I>`, and the two request checks | Planned |
+| 24d | `jsonwebtoken` 12.0.0 and `serde` added to the `jwt` feature. `JwtVerificationKey` and `JwtKeyError` in `src/jwt/key.rs`; private `checked_claims` in `src/jwt/verify.rs` (algorithm, signature, expiry). Decisions are in "Step 24: signed tokens" | Done |
+| 24e | `JwtCallerStore` and `JwtCallerRecord` in `src/jwt/store.rs`; public `verify_jwt` and `JwtVerificationError` in `src/jwt/verify.rs`. `JwtKeyError` is `#[non_exhaustive]`. Decisions are in "Step 24: signed tokens" | Done |
+| 24e-2 | Token profile trait `JwtAuthProfile` (identity, store, name, verification key) and the two request checks `authenticate_jwt_request` and `authorize_jwt_request`, with their error types. They will repeat the shape of the API key versions; the shared shape is decided in 24f | Next |
 | 24f | Adapter: the three methods accept a token profile as well. Decide the shared shape here and remove the wrapper that is repeated in three methods | Planned |
 | 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
@@ -427,8 +428,70 @@ minimum Rust of 1.88 (2026-12-11). The options compared:
   arrives with the step that needs it (step 24d).
 - `use_pem` (the library's only default feature) stays off until a profile
   needs a key from a PEM file.
+- **Step 24d, what was built and why:**
+  - No `jsonwebtoken` type is in our public API. `JwtVerificationKey`
+    holds the key and its one algorithm, so the two cannot be mismatched
+    and the algorithm never comes from a token. Only `hs256` exists.
+  - **HS256 secret of 32 bytes or more** (RFC 7518 section 3.2: a key of
+    the hash output's size or larger MUST be used). Stricter than the
+    library, which refuses only an empty secret, and than Hyperswitch
+    (see the migration notes). It is one constant in `key.rs`.
+  - **Expired at or after `exp`, no leeway** (RFC 7519 section 4.1.4;
+    the rule API keys follow). Set with `leeway = 0` and
+    `reject_tokens_expiring_in_less_than = 1`; with 0 the library still
+    accepts a token during the second `exp` names
+    (`validation.rs:283`). Removing either line fails a test.
+  - The library reads the system clock itself (`validation.rs:268`); a
+    test cannot choose the time. The expiry test signs a token with
+    `exp` = now, which is refused whenever the check runs.
+  - Library defaults kept and not tested by us: `exp` is required; a
+    token with an `aud` claim is refused because no audience is expected
+    (`validate_aud`). Audience and issuer checks are not offered yet.
+  - Errors: the library's `ExpiredSignature` becomes `Expired`; every
+    other kind becomes `Invalid`. For an HS256 key built from a secret
+    the verifier cannot fail to build (`crypto/rust_crypto/hmac.rs`), so
+    `Invalid` never hides a key problem of ours.
+  - `checked_claims` is private. Public, it would hand claims to an
+    application before the status lookup. `verify_jwt` (step 24e) is its
+    only caller outside tests.
+  - `serde` (default features off) is a direct dependency only to name
+    `DeserializeOwned` for the claims type. It was already in the tree:
+    `Cargo.lock` gains the same 55 packages as the trial (126 to 181).
+    `serde` 1.0.230 has two `unsafe` lines (`from_utf8_unchecked`).
+    The tests use `BTreeMap<String, u64>` as claims, so there is no
+    `serde` derive dev-dependency yet.
+  - Not built: the start-up check of the cryptography backend with
+    `CryptoProvider::try_get_default()`. With only `rust_crypto` on, the
+    backend is chosen by the library; another crate in the same build
+    that turns on `aws_lc_rs` would bring the run-time panic back.
+- **Step 24e, what was built and why:**
+  - `verify_jwt(token, key, store)` runs in a fixed order: the key check
+    (`checked_claims`), then `store.find(claims)`, then the status. The
+    storage receives claims only from a token that passed the key check;
+    a test with a storage that always fails pins this.
+  - `JwtCallerStore` has three associated types: `Claims`
+    (`DeserializeOwned`; the application's own struct, no `exp` field
+    needed), `Identity`, `Error`. `find` takes the claims by value and
+    returns `Option<JwtCallerRecord<Identity>>`: `None` is "no such
+    caller", `Err` is a failed lookup. Same shape as `ApiKeyStore`.
+  - `JwtCallerRecord { identity, status }` reuses `CredentialStatus`. It
+    has no expiry field: the token carries its own.
+  - `JwtVerificationError<E>`: `InvalidToken`, `Expired`, `UnknownCaller`,
+    `Revoked`, `Store(E)`. It is separate from `JwtKeyError`: that one is
+    raised once at start-up when the key is built, this one per request.
+  - `JwtKeyError` is `#[non_exhaustive]` (owner's yes): more key kinds
+    will add reasons. Outside the crate a `match` on it needs a `_` arm
+    (E0004 without one, checked in a scratch application).
+  - Checked from an application outside the crate (scratch
+    `jwt_study/outside`, stable and 1.88): a derived claims struct with
+    no `exp` field works with `serde`'s `derive` as the application's
+    own dependency; `secure_api::jwt::checked_claims` is not reachable
+    (E0425).
+  - No doc example on `JwtCallerStore` yet: a realistic one needs a
+    derived claims struct, so `serde` with `derive` as a dev-dependency.
+    Add it with the README section for tokens.
 - **Names mirror `api_key`:** module `jwt`, `UnverifiedJwt`, `JwtError`,
-  later `verify_jwt` and `JwtAuthProfile`.
+  `JwtCallerStore`, `verify_jwt`, later `JwtAuthProfile`.
 - **The shape check never refuses what the library accepts, except by
   length.** 14 odd inputs were given to a prototype of `parse` and to
   `jsonwebtoken` 12.0.0 (scratch `jwt_study/shape12`): the library refuses
@@ -555,6 +618,9 @@ src/api_key/compile_fail_tests.rs   no code: compile_fail doc tests for the two 
 src/api_key/blake3_fingerprint.rs   Blake3Fingerprinter (feature `blake3`)
 src/jwt.rs               child module list and re-exports only (feature `jwt`)
 src/jwt/token.rs             UnverifiedJwt, JwtError
+src/jwt/key.rs               JwtVerificationKey, JwtKeyError
+src/jwt/store.rs             JwtCallerStore, JwtCallerRecord
+src/jwt/verify.rs            verify_jwt, JwtVerificationError; checked_claims and TokenCheckError (private)
 
 crates/secure-api-actix/src/lib.rs      module list and re-exports only
 crates/secure-api-actix/src/method.rs   actix_method: core Method to Actix Method (private)
@@ -624,6 +690,10 @@ Kept short so the facts are not looked up twice. Source: the clone at
   Claims: user, merchant, role, org, profile, optional tenant, `exp`. Read
   from `Authorization: Bearer`, or from the `login_token` cookie when
   `force_cookies` is on.
+- Every shipped config file has `jwt_secret = "secret"` (6 bytes), and
+  start-up validation refuses only an empty one
+  (`configs/validations.rs:11`). `JwtVerificationKey::hs256` needs 32
+  bytes. The length of the production secret is unknown.
 - After the signature check, `JWTAuth` (line 5023) checks the user and role
   blacklist in Redis, the tenant, the role's permission, then loads the
   merchant and profile. The blacklist check is called by hand in 28 places.
