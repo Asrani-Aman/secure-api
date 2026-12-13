@@ -88,7 +88,8 @@ enum TokenCheckError {
 /// Checks `token` against `key` and returns the claims it carries.
 ///
 /// The token must name the algorithm of `key`, carry a signature made with
-/// that key, and carry an expiry time (`exp`) that is still in the future.
+/// that key, and carry an expiry time (`exp`). It is refused from that time
+/// plus the key's expiry leeway onwards.
 ///
 /// The claims say who the token was issued to. They do not say whether that
 /// caller is still allowed in.
@@ -97,12 +98,12 @@ fn checked_claims<C: DeserializeOwned>(
     key: &JwtVerificationKey,
 ) -> Result<C, TokenCheckError> {
     let mut rules = Validation::new(key.algorithm());
-    // No extra time after the expiry time. The library's default is 60
-    // seconds.
-    rules.leeway = 0;
-    // Expired at or after the expiry time (RFC 7519, section 4.1.4), the
-    // rule API keys follow too. With the library's default of 0, a token is
-    // still accepted during the second its expiry time names.
+    // The key's own leeway, which is 0 unless the application asked for
+    // more. The library's default is 60 seconds.
+    rules.leeway = key.expiry_leeway_secs();
+    // Expired at or after the expiry time plus the leeway (RFC 7519,
+    // section 4.1.4), the rule API keys follow too. With the library's
+    // default of 0, a token is still accepted one second longer.
     rules.reject_tokens_expiring_in_less_than = 1;
 
     match jsonwebtoken::decode::<C>(token.expose_secret(), key.decoding_key(), &rules) {
@@ -117,6 +118,7 @@ fn checked_claims<C: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use jsonwebtoken::{get_current_timestamp, Algorithm, EncodingKey, Header};
 
@@ -194,6 +196,25 @@ mod tests {
         );
 
         assert_eq!(check(&token), Err(TokenCheckError::Expired));
+    }
+
+    #[test]
+    fn a_key_with_leeway_accepts_a_token_until_its_expiry_time_plus_the_leeway() {
+        let expired_for = |seconds| {
+            let exp = get_current_timestamp() - seconds;
+            sign(Algorithm::HS256, SECRET, &claims(&[("exp", exp)]))
+        };
+        let lenient = JwtVerificationKey::hs256(SECRET)
+            .unwrap()
+            .with_expiry_leeway(Duration::from_secs(60))
+            .unwrap();
+
+        assert_eq!(check(&expired_for(30)), Err(TokenCheckError::Expired));
+        assert!(checked_claims::<Claims>(&expired_for(30), &lenient).is_ok());
+        assert_eq!(
+            checked_claims::<Claims>(&expired_for(60), &lenient),
+            Err(TokenCheckError::Expired)
+        );
     }
 
     #[test]

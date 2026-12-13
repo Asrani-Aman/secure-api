@@ -73,12 +73,12 @@ for API keys. Every row but the last is in the core crate:
 | Action check | `CallerPermissions`, `authorize_action`, `AuthorizedCaller<I, A>` |
 | Resource check | `ResourceStore`, `load_resource` (requires an `AuthorizedCaller`) |
 | Profile | `ApiKeyAuthProfile`: one struct per kind of caller owns the fingerprinter and the store |
-| Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. `JwtVerificationKey::hs256(secret)`: key and algorithm together, secret of 32 bytes or more, redacted `Debug`. `JwtCallerStore` (async): the application's lookup from checked claims to a `JwtCallerRecord` (identity, status). `verify_jwt(token, key, store)`: algorithm, signature and expiry, then the lookup, then the status; gives a `VerifiedCaller<I>`. No profile, request check or adapter support yet |
+| Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. `JwtVerificationKey::hs256(secret)`: key and algorithm together, secret of 32 bytes or more, redacted `Debug`; `with_expiry_leeway(duration)`: 0 by default, at most 300 seconds. `JwtCallerStore` (async): the application's lookup from checked claims to a `JwtCallerRecord` (identity, status). `verify_jwt(token, key, store)`: algorithm, signature and expiry, then the lookup, then the status; gives a `VerifiedCaller<I>`. No profile, request check or adapter support yet |
 | Routes | `AuthorizedRoute<P, A>`, `AuthorizedResourceRoute<P, A, S>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
 | Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the API key before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller`. `Routes::authorized_resource(route, profile, store, handler)` does that for an `AuthorizedResourceRoute`, then reads the id from the path and runs `load_resource`; the handler receives the `AuthorizedCaller` and the resource |
 
-Tests, core: 66 unit + 16 doc with all features (stable and 1.88); 42 unit +
+Tests, core: 68 unit + 17 doc with all features (stable and 1.88); 42 unit +
 16 doc without features. Eleven of the doc tests are `compile_fail` tests
 that pin the compile-time guarantees. Adapter: 14 unit + 7 doc; six of the doc tests are `compile_fail` tests.
 
@@ -115,7 +115,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 24c | `UnverifiedJwt` and `JwtError` in `src/jwt/token.rs`, behind a new `jwt` feature that enables no dependency yet (`jwt = []`). `parse` accepts at most 8192 bytes, only the base64url alphabet and `.`, and exactly three non-empty parts. No `Clone`, redacted `Debug`, no method that reads the header or payload | Done |
 | 24d | `jsonwebtoken` 12.0.0 and `serde` added to the `jwt` feature. `JwtVerificationKey` and `JwtKeyError` in `src/jwt/key.rs`; private `checked_claims` in `src/jwt/verify.rs` (algorithm, signature, expiry). Decisions are in "Step 24: signed tokens" | Done |
 | 24e | `JwtCallerStore` and `JwtCallerRecord` in `src/jwt/store.rs`; public `verify_jwt` and `JwtVerificationError` in `src/jwt/verify.rs`. `JwtKeyError` is `#[non_exhaustive]`. Decisions are in "Step 24: signed tokens" | Done |
-| 24e-2 | Token profile trait `JwtAuthProfile` (identity, store, name, verification key) and the two request checks `authenticate_jwt_request` and `authorize_jwt_request`, with their error types. They will repeat the shape of the API key versions; the shared shape is decided in 24f | Next |
+| 24e-2 | Expiry leeway made a setting of the key: `JwtVerificationKey::with_expiry_leeway`, 0 by default, at most 300 seconds, `JwtKeyError::LeewayTooLong`. `serde` with `derive` added as a dev-dependency for a doc example on `JwtCallerStore` | Done |
+| 24e-3 | Token profile trait `JwtAuthProfile` (identity, store, name, verification key) and the two request checks `authenticate_jwt_request` and `authorize_jwt_request`, with their error types. They will repeat the shape of the API key versions; the shared shape is decided in 24f | Next |
 | 24f | Adapter: the three methods accept a token profile as well. Decide the shared shape here and remove the wrapper that is repeated in three methods | Planned |
 | 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
@@ -436,11 +437,11 @@ minimum Rust of 1.88 (2026-12-11). The options compared:
     the hash output's size or larger MUST be used). Stricter than the
     library, which refuses only an empty secret, and than Hyperswitch
     (see the migration notes). It is one constant in `key.rs`.
-  - **Expired at or after `exp`, no leeway** (RFC 7519 section 4.1.4;
-    the rule API keys follow). Set with `leeway = 0` and
-    `reject_tokens_expiring_in_less_than = 1`; with 0 the library still
-    accepts a token during the second `exp` names
-    (`validation.rs:283`). Removing either line fails a test.
+  - **Expired at or after `exp`** (RFC 7519 section 4.1.4; the rule API
+    keys follow). Set with `reject_tokens_expiring_in_less_than = 1`;
+    with 0 the library still accepts a token during the second `exp`
+    names (`validation.rs:283`). Removing the line fails a test. The
+    leeway is in "Step 24e-2" below.
   - The library reads the system clock itself (`validation.rs:268`); a
     test cannot choose the time. The expiry test signs a token with
     `exp` = now, which is refused whenever the check runs.
@@ -487,9 +488,26 @@ minimum Rust of 1.88 (2026-12-11). The options compared:
     no `exp` field works with `serde`'s `derive` as the application's
     own dependency; `secure_api::jwt::checked_claims` is not reachable
     (E0425).
-  - No doc example on `JwtCallerStore` yet: a realistic one needs a
-    derived claims struct, so `serde` with `derive` as a dev-dependency.
-    Add it with the README section for tokens.
+- **Step 24e-2, what was built and why:**
+  - **Expiry leeway is the application's choice: 0 by default, at most
+    300 seconds.** A token is refused from `exp` plus the leeway. The
+    RFC allows "some small leeway, usually no more than a few minutes";
+    zero as the default is ours (the API key rule, and the default of
+    PyJWT, jose, jjwt and golang-jwt; `jsonwebtoken` defaults to 60 and
+    .NET to 300). The cap keeps a typing mistake from switching the
+    expiry check off. Hyperswitch gets the library's 60 seconds today
+    (`services/authentication.rs:6346`).
+  - The leeway lives in `JwtVerificationKey`, so `verify_jwt` keeps its
+    three arguments and a profile needs nothing more. It takes a
+    `Duration` and counts whole seconds.
+  - The leeway test uses tokens that expired 30 and 60 seconds ago: the
+    first is accepted with a 60-second leeway, the second is not.
+  - `serde` with `derive` is a dev-dependency of the core crate. It
+    changes nothing in `Cargo.lock` and nothing in a normal build (still
+    no dependency without features). A dev-dependency cannot be optional,
+    so `cargo test` without features now builds `serde`, `serde_derive`,
+    `syn`, `quote`, `proc-macro2` and `unicode-ident`.
+  - `JwtCallerStore` has a doc example with a derived claims struct.
 - **Names mirror `api_key`:** module `jwt`, `UnverifiedJwt`, `JwtError`,
   `JwtCallerStore`, `verify_jwt`, later `JwtAuthProfile`.
 - **The shape check never refuses what the library accepts, except by
@@ -595,7 +613,7 @@ minimum Rust of 1.88 (2026-12-11). The options compared:
 ```
 Cargo.toml               workspace: members, shared package fields, lint levels
 crates/secure-api/       the core crate; every `src/` path in this file is inside it
-  Cargo.toml             name, description, the `jwt` feature, the optional `blake3` dependency
+  Cargo.toml             name, description, the `jwt` feature, the optional `blake3` dependency, the `serde` dev-dependency
 crates/secure-api-actix/ the Actix Web adapter; its files are listed at the end
 README.md                what the crate is, quick start, status
 docs/PLAN.md             this file

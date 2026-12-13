@@ -26,6 +26,66 @@ pub struct JwtCallerRecord<I> {
 ///
 /// It receives claims only from a token that passed the signature and
 /// expiry check.
+///
+/// # Example
+///
+/// A service whose tokens name a user. The users are kept in a map here; a
+/// real service would ask its database.
+///
+/// ```
+/// use std::collections::HashMap;
+/// use std::convert::Infallible;
+///
+/// use secure_api::caller::VerifiedCaller;
+/// use secure_api::credential::CredentialStatus;
+/// use secure_api::jwt::{
+///     verify_jwt, JwtCallerRecord, JwtCallerStore, JwtVerificationError, JwtVerificationKey,
+///     UnverifiedJwt,
+/// };
+/// use serde::Deserialize;
+///
+/// // What this service's tokens carry. The expiry time needs no field
+/// // here: it is checked before the claims reach the storage.
+/// #[derive(Deserialize)]
+/// struct Claims {
+///     user_id: String,
+/// }
+///
+/// struct User {
+///     id: String,
+/// }
+///
+/// // Every user this service knows, and whether the user may still use
+/// // tokens.
+/// struct Users {
+///     statuses: HashMap<String, CredentialStatus>,
+/// }
+///
+/// impl JwtCallerStore for Users {
+///     type Claims = Claims;
+///     type Identity = User;
+///     // A lookup in a map cannot fail.
+///     type Error = Infallible;
+///
+///     async fn find(&self, claims: Claims) -> Result<Option<JwtCallerRecord<User>>, Infallible> {
+///         let Some(status) = self.statuses.get(&claims.user_id) else {
+///             return Ok(None);
+///         };
+///         Ok(Some(JwtCallerRecord {
+///             identity: User { id: claims.user_id },
+///             status: *status,
+///         }))
+///     }
+/// }
+///
+/// async fn caller_of(
+///     token: &UnverifiedJwt,
+///     key: &JwtVerificationKey,
+///     users: &Users,
+/// ) -> Result<VerifiedCaller<User>, JwtVerificationError<Infallible>> {
+///     verify_jwt(token, key, users).await
+/// }
+/// ```
 pub trait JwtCallerStore {
     /// The claims this service's tokens carry. A token whose payload cannot
     /// be read as this type is rejected.
