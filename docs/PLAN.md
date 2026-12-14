@@ -124,9 +124,9 @@ Hyperswitch routes starts only after that (owner's decision).
 | 24f-2c | Adapter: one shared wrapper in place of the three copies. Proposed to move into step 31: since 24f-2b a new mechanism adds no copy of the three method bodies, so this is tidying only | Proposed: with 31 |
 | 24f-3a | Adapter: feature `jwt` (turns on `secure-api/jwt`, no new dependency). `BearerToken<P>` implements `RequestCredential` for every `JwtAuthProfile`; the token is read from `Authorization: Bearer` by the rule in the 24f study. The one-text-header reader moved to `header_text.rs` and both wrappers use it. Unit tests cover the reader and the status mapping; the two trait methods compile but no test calls them yet | Done |
 | 24f-3b | Adapter tests with signed tokens. Dev-dependency `jsonwebtoken` (same version and features as the core; `Cargo.lock` gains one line and no package). Stand-in profile `MerchantTokens` in `test_support/jwt.rs`, with the same identity type as `MerchantKeys`. Three tests in `bearer_token.rs`: `authenticate` (valid, and eight refusals that each differ from it in one way), `authorize` (allowed, 403, 401), and two routes through `Routes` (200, 401, 403). One `compile_fail` test: a type that is not a token profile inside `BearerToken` is `E0277` (read in a scratch crate) | Done |
-| 24f-3c | README and crate docs: `BearerToken`, the adapter's `jwt` feature, the status table. Rebuild the README's code in a scratch crate | Next |
-| 24f-4 | Token from a cookie. Needs the `cookies` feature of `actix-web` (adds the `cookie` crate). Only when an adopter needs it | Planned |
-| 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
+| 24f-3c | README: a "Signed tokens" part under "With Actix Web" (feature, profile, `BearerToken`, answers), and token rows in "Who writes what", "What the compiler rejects", "Errors" and "Status". Two doc comments name `BearerToken`. The README's ten Rust blocks were built and run in a scratch workspace on stable and 1.88; every row of the new table but the revoked one was run there (that one is an adapter test) | Done |
+| 24f-4 | Token from a cookie. Needs the `cookies` feature of `actix-web` (adds the `cookie` crate). Skipped for now (owner, 2026-12-14): only when an adopter needs it | Planned |
+| 24g | A route that accepts an API key or a token, and the exactly-one-credential rule. Starts with a study turn | Next |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
 | 26 | Encrypted token (JWE around a JWS) | Planned |
 | 27 | Mutual TLS | Planned |
@@ -672,7 +672,8 @@ Verified in a scratch crate (`shape24f`, stable and 1.88, Actix Web
 - The README's Rust blocks are not compiled by `cargo test`. On 2026-12-10
   a script took the blocks out of `README.md` and built two scratch crates
   from them (core only; with Actix Web 4.12.1 and `serde`), on stable and
-  1.85.0, and every row of the README's two tables was run. Re-check them
+  1.85.0, and every row of the README's two tables was run. Done again on
+  2026-12-14 for the token block (stable and 1.88). Re-check them
   when a public name changes (step 30 automates this).
 - The key's memory is not wiped on drop (would need `zeroize`).
 - A crate gets the `unsafe` ban only if its `Cargo.toml` says

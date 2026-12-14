@@ -16,7 +16,8 @@ impl Routes {
     ///
     /// `credential` says how a request presents the credential, and holds
     /// the profile it is checked with: for an API key,
-    /// [`ApiKeyHeader(keys)`](crate::ApiKeyHeader). On each request the
+    /// [`ApiKeyHeader(keys)`](crate::ApiKeyHeader), and for a signed token
+    /// `BearerToken(tokens)` (feature `jwt`). On each request the
     /// credential is read and checked. Only when the check passes are the
     /// handler's own arguments read from the request and the handler called.
     /// A request that fails the check is answered `401 Unauthorized`, or

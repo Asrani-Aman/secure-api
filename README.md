@@ -13,8 +13,9 @@ proves the checks passed. Code that skips a check does not compile.
 
 > [!WARNING]
 > Early development. API keys work end to end in the core library. The
-> Actix Web adapter serves all four kinds of route. The other credential
-> types are not built yet. See [Status](#status).
+> Actix Web adapter serves all four kinds of route. Signed tokens (HS256)
+> work behind the `jwt` feature. The other credential types are not built
+> yet. See [Status](#status).
 
 ## Contents
 
@@ -66,6 +67,7 @@ and what the answers mean.
 | `CallerPermissions::permits`: may this caller perform this action? | Calls it after authentication, never before |
 | `ResourceStore`: load a resource for a caller | Loads it only for an authorized caller, then re-checks its owner |
 | `ApiKeyAuthProfile`: groups the hasher and the store for one kind of caller | Runs the same sequence for every route |
+| For signed tokens, `JwtCallerStore::find` (the lookup from a token's claims to a caller) and a `JwtAuthProfile` | Checks the algorithm, the signature and the expiry time, then calls `find`, then rejects unknown and revoked callers |
 
 ## Four kinds of route
 
@@ -404,6 +406,7 @@ You write profiles only. `ApiKeyHeader<P>` is a credential for every `P` that
 implements `ApiKeyAuthProfile`, so one implementation in the adapter covers
 every API key profile. A new mechanism adds one wrapper type and one
 implementation, and the three `Routes` methods stay as they are.
+`BearerToken<P>`, for [signed tokens](#signed-tokens), was added that way.
 
 The trait is sealed: only the adapter's types can implement it. An
 implementation written by an application could name `MerchantKeys` as its
@@ -449,6 +452,116 @@ handler takes the proof and one extractor.
 > order. A mismatch is not a compile error: every request to that route is
 > answered 404. Give each resource route one test that expects 200.
 
+### Signed tokens
+
+A caller can present a signed token (JWT) in place of an API key. Turn on the
+adapter's `jwt` feature. It turns on the core crate's `jwt` feature too:
+
+```toml
+secure-api-actix = { git = "https://github.com/Asrani-Aman/secure-api", features = ["jwt"] }
+```
+
+You write a profile, as you did for API keys. It names the claims your tokens
+carry, the lookup from those claims to a caller, and the key that signatures
+are checked with. Its identity can be the same `Merchant`, so a handler does
+not change with the credential.
+
+```rust
+use secure_api::caller::VerifiedCaller;
+use secure_api::jwt::{JwtAuthProfile, JwtCallerRecord, JwtCallerStore, JwtVerificationKey};
+use secure_api::route::AuthenticatedRoute;
+use secure_api_actix::BearerToken;
+
+// What your sign-in route puts in a token, next to its expiry time (`exp`).
+// The library checks `exp`, so it needs no field here.
+#[derive(serde::Deserialize)]
+struct MerchantClaims {
+    merchant_id: String,
+}
+
+struct MerchantTable {
+    can_refund_by_merchant_id: HashMap<String, bool>,
+}
+
+impl JwtCallerStore for MerchantTable {
+    type Claims = MerchantClaims;
+    type Identity = Merchant;
+    type Error = String;
+
+    // Called only for a token whose signature and expiry time are good.
+    async fn find(
+        &self,
+        claims: MerchantClaims,
+    ) -> Result<Option<JwtCallerRecord<Merchant>>, String> {
+        let Some(can_refund) = self.can_refund_by_merchant_id.get(&claims.merchant_id) else {
+            return Ok(None);
+        };
+
+        Ok(Some(JwtCallerRecord {
+            identity: Merchant {
+                id: claims.merchant_id,
+                can_refund: *can_refund,
+            },
+            status: CredentialStatus::Active,
+        }))
+    }
+}
+
+struct MerchantTokens {
+    key: JwtVerificationKey,
+    merchants: MerchantTable,
+}
+
+impl JwtAuthProfile for MerchantTokens {
+    type Identity = Merchant;
+    type Store = MerchantTable;
+
+    const NAME: &'static str = "merchant token";
+
+    fn verification_key(&self) -> &JwtVerificationKey {
+        &self.key
+    }
+
+    fn store(&self) -> &MerchantTable {
+        &self.merchants
+    }
+}
+
+fn own_account_route() -> AuthenticatedRoute<MerchantTokens> {
+    AuthenticatedRoute::new(Method::Get, "/account")
+}
+
+async fn own_account(caller: VerifiedCaller<Merchant>, _no_extractor: ()) -> String {
+    format!("account of {}", caller.identity().id)
+}
+
+fn token_routes(merchant_tokens: web::Data<MerchantTokens>) -> Routes {
+    Routes::new().authenticated(
+        own_account_route(),
+        BearerToken(merchant_tokens),
+        own_account,
+    )
+}
+```
+
+Build the key once, with `JwtVerificationKey::hs256(secret)`. HS256 is the
+only algorithm so far, and the secret must be at least 32 bytes.
+
+`BearerToken(merchant_tokens)` is the credential: the request presents the
+token as `Authorization: Bearer <token>`, and the token is checked with that
+profile. `Routes::authorized` and `Routes::authorized_resource` take it the
+same way.
+
+| Request | Answer |
+|---|---|
+| `Authorization: Bearer <token>` with a good token of a known merchant | 200, from `own_account` |
+| No `Authorization` header, another scheme such as `Basic`, or the header sent twice | 401 |
+| A token that is not three parts, has a wrong signature, or has expired | 401 |
+| A good token whose merchant is not in the table, or is reported as revoked | 401 |
+
+The word `Bearer` is accepted in any letter case. A route accepts one
+credential: a route that takes an API key or a token is not built yet.
+
 ## What the compiler rejects
 
 Each line below is a compile error, not a run-time failure.
@@ -462,7 +575,7 @@ Each line below is a compile error, not a run-time failure.
 | A public route with a made-up kind | The kinds are a fixed list |
 | A profile whose store returns a different identity type | The trait requires the two to agree |
 | Adding a route to `Routes` with a credential of a different profile | The route's profile and the credential's profile must match |
-| Adding a route to `Routes` whose profile type is not a profile | `ApiKeyHeader` is a credential only when it holds an `ApiKeyAuthProfile` |
+| Adding a route to `Routes` whose profile type is not a profile | `ApiKeyHeader` is a credential only when it holds an `ApiKeyAuthProfile`, and `BearerToken` only when it holds a `JwtAuthProfile` |
 | Adding an `AuthorizedRoute` with `Routes::authenticated` | That would serve it without its action check |
 | Adding an `AuthorizedResourceRoute` with `Routes::authorized` | That would serve it without its resource check |
 | Adding an `AuthorizedResourceRoute` with a value of a different storage | The route's type and the value's type must match |
@@ -482,9 +595,13 @@ cases apart. Tell the caller no more than the status code.
 | `MissingKey` | The request carried no key | 401 |
 | `MalformedKey` | Empty, longer than 256 bytes, or not visible ASCII | 401 |
 | `UnknownKey` | No stored key has this fingerprint | 401 |
-| `Revoked` | The store reports the key as revoked | 401 |
-| `Expired` | The key's expiry time has been reached | 401 |
-| `ActionDenied` | Valid key, but the caller may not perform the action | 403 |
+| `Revoked` | The store reports the key, or the token's caller, as revoked | 401 |
+| `Expired` | The expiry time of the key or the token has been reached | 401 |
+| `MissingToken` | The request carried no token | 401 |
+| `MalformedToken` | Empty, longer than 8192 bytes, a character no token has, or not three parts | 401 |
+| `InvalidToken` | Another algorithm, a wrong signature, no expiry time, or claims that cannot be read | 401 |
+| `UnknownCaller` | The store knows no caller for the token's claims | 401 |
+| `ActionDenied` | Valid key or token, but the caller may not perform the action | 403 |
 | `NotFound`, `OutOfScope` | The resource is absent, or belongs to someone else | 404 |
 | `Store(error)` | Your database lookup failed | 500 |
 
@@ -500,7 +617,7 @@ cases apart. Tell the caller no more than the status code.
 | Actix Web adapter: `Routes::authorized` also checks the route's action before the handler runs and gives the handler an `AuthorizedCaller` | Done |
 | Actix Web adapter: `Routes::authorized_resource` also loads the route's resource for the caller before the handler runs and gives the handler that resource | Done |
 | Route listing and start-up validation | Planned |
-| Signed tokens (JWT, `jwt` feature): `verify_jwt` checks a token against a `JwtVerificationKey` (HS256, secret of 32 bytes or more; a token is refused from its expiry time, or up to 300 seconds later when the key is given a leeway), asks your `JwtCallerStore` for the caller, and gives a `VerifiedCaller`. A `JwtAuthProfile` groups the key and the store for one kind of caller; `authenticate_jwt_request` and `authorize_jwt_request` check a request against an `AuthenticatedRoute` or an `AuthorizedRoute`. No adapter support for tokens yet | In progress |
+| Signed tokens (JWT, `jwt` feature): `verify_jwt` checks a token against a `JwtVerificationKey` (HS256, secret of 32 bytes or more; a token is refused from its expiry time, or up to 300 seconds later when the key is given a leeway), asks your `JwtCallerStore` for the caller, and gives a `VerifiedCaller`. A `JwtAuthProfile` groups the key and the store for one kind of caller; `authenticate_jwt_request` and `authorize_jwt_request` check a request against an `AuthenticatedRoute` or an `AuthorizedRoute`. In the adapter (its `jwt` feature), `BearerToken(tokens)` reads the token from `Authorization: Bearer` for all three kinds of checked route. Not built: a route that takes an API key or a token, a token in a cookie, other algorithms | In progress |
 | HMAC signatures, encrypted tokens (JWE), mutual TLS | Planned |
 | Password sign-in | Planned |
 
@@ -519,6 +636,7 @@ The full plan, with the reason for each design decision, is in
   `jsonwebtoken` (default features off, `rust_crypto` backend) and `serde`.
   `jsonwebtoken` has no `unsafe` in its own source; `serde` and many of the
   crates under `jsonwebtoken` do. This crate still has none of its own.
+  The adapter's `jwt` feature turns this one on and adds no dependency.
 - **The Actix Web adapter is a separate crate.** Only it depends on
   `actix-web` (default features off). `actix-web` and most of the crates it
   builds on use `unsafe` internally; the adapter's own code has none.
@@ -555,6 +673,8 @@ crates/secure-api-actix/  the Actix Web adapter
   src/compile_fail_tests.rs  no code: tests for what must not compile
   src/credential.rs   RequestCredential: how a request presents a credential
   src/api_key_header.rs ApiKeyHeader: reads the key header of a request and checks the key
+  src/bearer_token.rs BearerToken (feature `jwt`): reads the token from `Authorization: Bearer` and checks it
+  src/header_text.rs  reads a header that a request may send only once
   src/method.rs       core Method to Actix Method
 docs/PLAN.md        goal, decisions, progress, next steps
 ```

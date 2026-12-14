@@ -23,6 +23,7 @@ pub(crate) mod sealed {
 /// credential sits in a request, reads it from there, and hands it to the
 /// `secure-api` check for that kind of credential.
 /// [`ApiKeyHeader`](crate::ApiKeyHeader) is the implementation for API keys.
+/// With the `jwt` feature, `BearerToken` is the one for signed tokens.
 ///
 /// An application does not implement this trait, and cannot: the trait is
 /// sealed. An implementation written by an application could name one
