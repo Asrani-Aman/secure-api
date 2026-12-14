@@ -7,6 +7,9 @@ use secure_api::api_key::{
 };
 use secure_api::credential::CredentialStatus;
 
+#[cfg(feature = "jwt")]
+pub(crate) mod jwt;
+
 /// The identity behind a key.
 pub(crate) struct Merchant {
     pub(crate) id: &'static str,

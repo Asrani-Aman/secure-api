@@ -1144,6 +1144,7 @@ name = "secure-api-actix"
 version = "0.1.0"
 dependencies = [
  "actix-web",
+ "jsonwebtoken",
  "secure-api",
 ]
 

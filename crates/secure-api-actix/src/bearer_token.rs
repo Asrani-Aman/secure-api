@@ -114,17 +114,137 @@ fn bearer_token(request: &HttpRequest) -> Result<Option<&str>, UnreadableHeader>
 
 #[cfg(test)]
 mod tests {
-    use actix_web::test::TestRequest;
+    use actix_web::{test, App};
     use secure_api::jwt::JwtError;
+    use secure_api::route::Method;
 
     use super::*;
+    use crate::test_support::jwt::{in_one_hour, signed_token, token_for, MerchantTokens, SECRET};
+    use crate::test_support::{Action, Merchant};
+    use crate::Routes;
 
-    fn request(authorization: &[&'static str]) -> HttpRequest {
-        let mut request = TestRequest::default();
+    fn request(authorization: &[&str]) -> HttpRequest {
+        let mut request = test::TestRequest::default();
         for value in authorization {
             request = request.append_header((header::AUTHORIZATION, *value));
         }
         request.to_http_request()
+    }
+
+    fn bearer(token: &str) -> String {
+        format!("Bearer {token}")
+    }
+
+    #[test]
+    fn the_wrapper_authenticates_a_valid_token_and_answers_401_otherwise() {
+        actix_web::rt::System::new().block_on(async {
+            let credential = BearerToken(web::Data::new(MerchantTokens::new()));
+            let route = AuthenticatedRoute::<MerchantTokens>::new(Method::Get, "/account");
+
+            let valid = bearer(&token_for(1));
+            let checked = credential.authenticate(&route, &request(&[&valid])).await;
+            assert_eq!(
+                checked.ok().map(|caller| caller.identity().id),
+                Some("merchant_a")
+            );
+
+            // Each of these differs from the valid request in one way.
+            let other_secret = b"another secret, 32 bytes or more";
+            let refused = [
+                ("no header", vec![]),
+                ("sent twice", vec![valid.clone(), valid.clone()]),
+                ("another scheme", vec![format!("Basic {}", token_for(1))]),
+                ("not a token", vec![bearer("abc")]),
+                (
+                    "another secret",
+                    vec![bearer(&signed_token(other_secret, 1, in_one_hour()))],
+                ),
+                ("expired", vec![bearer(&signed_token(SECRET, 1, 1))]),
+                ("revoked merchant", vec![bearer(&token_for(2))]),
+                ("unknown merchant", vec![bearer(&token_for(3))]),
+            ];
+            for (case, sent) in &refused {
+                let sent: Vec<&str> = sent.iter().map(String::as_str).collect();
+                let checked = credential.authenticate(&route, &request(&sent)).await;
+                assert_eq!(checked.err(), Some(StatusCode::UNAUTHORIZED), "{case}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_wrapper_checks_the_routes_action_and_answers_403_when_it_is_denied() {
+        actix_web::rt::System::new().block_on(async {
+            let credential = BearerToken(web::Data::new(MerchantTokens::new()));
+            let read = AuthorizedRoute::new(Method::Get, "/account", Action::ReadAccount);
+            let close = AuthorizedRoute::new(Method::Delete, "/account", Action::CloseAccount);
+            let valid = bearer(&token_for(1));
+
+            let allowed = credential.authorize(&read, &request(&[&valid])).await;
+            assert_eq!(
+                allowed.ok().map(|caller| caller.caller().identity().id),
+                Some("merchant_a")
+            );
+
+            let denied = credential.authorize(&close, &request(&[&valid])).await;
+            assert_eq!(denied.err(), Some(StatusCode::FORBIDDEN));
+
+            let no_token = credential.authorize(&close, &request(&[])).await;
+            assert_eq!(no_token.err(), Some(StatusCode::UNAUTHORIZED));
+        });
+    }
+
+    async fn account(caller: VerifiedCaller<Merchant>, _nothing: ()) -> String {
+        format!("account of {}", caller.identity().id)
+    }
+
+    async fn close_account(
+        _caller: AuthorizedCaller<Merchant, Action>,
+        _nothing: (),
+    ) -> &'static str {
+        "closed"
+    }
+
+    fn routes(config: &mut web::ServiceConfig) {
+        let tokens = web::Data::new(MerchantTokens::new());
+        let account_route = AuthenticatedRoute::<MerchantTokens>::new(Method::Get, "/account");
+        let close_route = AuthorizedRoute::<MerchantTokens, Action>::new(
+            Method::Delete,
+            "/account",
+            Action::CloseAccount,
+        );
+
+        Routes::new()
+            .authenticated(account_route, BearerToken(tokens.clone()), account)
+            .authorized(close_route, BearerToken(tokens), close_account)
+            .register(config);
+    }
+
+    #[test]
+    fn routes_added_with_a_bearer_token_answer_200_401_and_403() {
+        actix_web::rt::System::new().block_on(async {
+            let app = test::init_service(App::new().configure(routes)).await;
+            let valid = (header::AUTHORIZATION, bearer(&token_for(1)));
+
+            let read = test::TestRequest::get()
+                .uri("/account")
+                .insert_header(valid.clone())
+                .to_request();
+            assert_eq!(
+                test::call_and_read_body(&app, read).await,
+                "account of merchant_a"
+            );
+
+            let no_token = test::TestRequest::get().uri("/account").to_request();
+            let response = test::call_service(&app, no_token).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+            let denied = test::TestRequest::delete()
+                .uri("/account")
+                .insert_header(valid)
+                .to_request();
+            let response = test::call_service(&app, denied).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        });
     }
 
     #[test]

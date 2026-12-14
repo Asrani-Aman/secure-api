@@ -76,11 +76,11 @@ for API keys. Every row but the last is in the core crate:
 | Signed token (feature `jwt`, in progress) | `UnverifiedJwt`: shape-checked, no `Clone`, redacted `Debug`. `JwtVerificationKey::hs256(secret)`: key and algorithm together, secret of 32 bytes or more, redacted `Debug`; `with_expiry_leeway(duration)`: 0 by default, at most 300 seconds. `JwtCallerStore` (async): the application's lookup from checked claims to a `JwtCallerRecord` (identity, status). `verify_jwt(token, key, store)`: algorithm, signature and expiry, then the lookup, then the status; gives a `VerifiedCaller<I>`. `JwtAuthProfile`: one kind of token caller (identity, store, name, verification key). `authenticate_jwt_request` and `authorize_jwt_request`: the request checks for `AuthenticatedRoute` and `AuthorizedRoute`, same shape as the API key ones; their compile-time rules are pinned in `jwt/compile_fail_tests.rs`. No adapter support yet |
 | Routes | `AuthorizedRoute<P, A>`, `AuthorizedResourceRoute<P, A, S>`, `AuthenticatedRoute<P>`, `PublicRoute`, `PublicRouteKind`, `Method` |
 | Request checks | `authorize_api_key_request(route, profile, key)` takes an `AuthorizedRoute` and returns an `AuthorizedCaller`. `authenticate_api_key_request(route, profile, key)` takes an `AuthenticatedRoute` and returns a `VerifiedCaller` |
-| Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the credential before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller`. `Routes::authorized_resource(route, profile, store, handler)` does that for an `AuthorizedResourceRoute`, then reads the id from the path and runs `load_resource`; the handler receives the `AuthorizedCaller` and the resource. Since 24f-2b the second argument is a credential: `ApiKeyHeader(keys)`, or with the `jwt` feature `BearerToken(tokens)` (24f-3a, not yet tested through `Routes`) |
+| Actix adapter (`crates/secure-api-actix`) | `Routes` collects routes and registers one Actix resource per path: `Routes::new().public(route, handler).register(config)`. A known path with an undeclared method answers 405 with `Allow`. `Routes::authenticated(route, profile, handler)` checks the credential before the handler and before the handler's arguments are read; the handler receives the `VerifiedCaller`. `Routes::authorized(route, profile, handler)` does the same for an `AuthorizedRoute` and also checks the action (403 when denied); the handler receives the `AuthorizedCaller`. `Routes::authorized_resource(route, profile, store, handler)` does that for an `AuthorizedResourceRoute`, then reads the id from the path and runs `load_resource`; the handler receives the `AuthorizedCaller` and the resource. Since 24f-2b the second argument is a credential: `ApiKeyHeader(keys)`, or with the `jwt` feature `BearerToken(tokens)` |
 
 Tests, core: 75 unit + 23 doc with all features (stable and 1.88); 42 unit +
 16 doc without features. Sixteen of the doc tests (eleven without features) are `compile_fail` tests
-that pin the compile-time guarantees. Adapter: 20 unit + 8 doc with all features, 16 unit + 8 doc without; seven of the doc tests are `compile_fail` tests.
+that pin the compile-time guarantees. Adapter: 23 unit + 9 doc with all features, 16 unit + 8 doc without; eight of the doc tests (seven without features) are `compile_fail` tests.
 
 ## Next steps
 
@@ -123,7 +123,8 @@ Hyperswitch routes starts only after that (owner's decision).
 | 24f-2b | Adapter: the three `Routes` methods take a credential (`ApiKeyHeader(keys)`) in place of a bare profile. The two status functions moved next to `ApiKeyHeader`, and everything in `api_key_header.rs` but `ApiKeyHeader` is private. The six route `compile_fail` tests re-read on stable and 1.88: a credential of another profile is now `E0271` (was `E0308`); the other four codes are unchanged. README updated and its code rebuilt and run | Done |
 | 24f-2c | Adapter: one shared wrapper in place of the three copies. Proposed to move into step 31: since 24f-2b a new mechanism adds no copy of the three method bodies, so this is tidying only | Proposed: with 31 |
 | 24f-3a | Adapter: feature `jwt` (turns on `secure-api/jwt`, no new dependency). `BearerToken<P>` implements `RequestCredential` for every `JwtAuthProfile`; the token is read from `Authorization: Bearer` by the rule in the 24f study. The one-text-header reader moved to `header_text.rs` and both wrappers use it. Unit tests cover the reader and the status mapping; the two trait methods compile but no test calls them yet | Done |
-| 24f-3b | Adapter tests with real signed tokens: dev-dependency `jsonwebtoken` (same version and features as the core; already in the graph through the `jwt` feature), a stand-in `JwtAuthProfile` in `test_support.rs`, requests through `Routes` (200, 401, 403), one `compile_fail` test (a token profile inside `ApiKeyHeader`), README and crate docs | Next |
+| 24f-3b | Adapter tests with signed tokens. Dev-dependency `jsonwebtoken` (same version and features as the core; `Cargo.lock` gains one line and no package). Stand-in profile `MerchantTokens` in `test_support/jwt.rs`, with the same identity type as `MerchantKeys`. Three tests in `bearer_token.rs`: `authenticate` (valid, and eight refusals that each differ from it in one way), `authorize` (allowed, 403, 401), and two routes through `Routes` (200, 401, 403). One `compile_fail` test: a type that is not a token profile inside `BearerToken` is `E0277` (read in a scratch crate) | Done |
+| 24f-3c | README and crate docs: `BearerToken`, the adapter's `jwt` feature, the status table. Rebuild the README's code in a scratch crate | Next |
 | 24f-4 | Token from a cookie. Needs the `cookies` feature of `actix-web` (adds the `cookie` crate). Only when an adopter needs it | Planned |
 | 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
@@ -637,8 +638,13 @@ Verified in a scratch crate (`shape24f`, stable and 1.88, Actix Web
   `actix-web` (off in our build), which adds the `cookie` crate. Cookies
   are their own later step.
 - The adapter needs its own `jwt` feature that turns on `secure-api/jwt`.
-  Its tests get a signed token from a dev-dependency on `jsonwebtoken`
-  (24f-3b): a fixed token cannot test expiry.
+  Its tests sign their tokens with a dev-dependency on `jsonwebtoken`
+  (24f-3b). Fixed token strings would also work (`exp` of 1 is always
+  expired), but each test would then hold a blob nobody can read. Cost: a
+  dev-dependency cannot be optional (Cargo refuses it), so the adapter's
+  tests build the `jsonwebtoken` tree with the feature off too (146
+  packages against 100). An application that uses the adapter does not
+  get it.
 
 ## Known limits and open questions
 
@@ -767,12 +773,13 @@ crates/secure-api-actix/src/public.rs   Routes::public
 crates/secure-api-actix/src/authenticated.rs  Routes::authenticated
 crates/secure-api-actix/src/authorized.rs     Routes::authorized
 crates/secure-api-actix/src/authorized_resource.rs  Routes::authorized_resource; resource_status (private)
-crates/secure-api-actix/src/compile_fail_tests.rs  no code: compile_fail doc tests for the three methods that take a credential, and for the sealed trait
+crates/secure-api-actix/src/compile_fail_tests.rs  no code: compile_fail doc tests for the three methods that take a credential, and for the sealed trait; the `BearerToken` one is on an empty module behind the `jwt` feature
 crates/secure-api-actix/src/credential.rs     RequestCredential (sealed): Profile, Identity, authenticate, authorize
 crates/secure-api-actix/src/api_key_header.rs ApiKeyHeader<P> (implements RequestCredential); private: authentication_status, authorization_status
 crates/secure-api-actix/src/bearer_token.rs   BearerToken<P> (implements RequestCredential; feature `jwt`); private: bearer_token (the text after `Bearer`), authentication_status, authorization_status
 crates/secure-api-actix/src/header_text.rs    single_header_text (one text header, or refused), UnreadableHeader (both crate-private)
 crates/secure-api-actix/src/test_support.rs   stand-ins for this crate's unit tests
+crates/secure-api-actix/src/test_support/jwt.rs  token stand-ins (feature `jwt`): MerchantTokens, signed_token, token_for
 ```
 
 Rules:

@@ -523,3 +523,38 @@
 //!     }
 //! }
 //! ```
+
+/// # `BearerToken`: a type that is not a token profile
+///
+/// `NotAProfile` does not implement `JwtAuthProfile`, so a `BearerToken` that
+/// holds it is not a credential. Expected: one `E0277` (the trait bound
+/// `NotAProfile: JwtAuthProfile` is not satisfied).
+///
+/// This example is on a module of its own because `BearerToken` exists only
+/// with the `jwt` feature. Without the feature the example would fail on its
+/// `use` line and still count as a passing test.
+///
+/// ```compile_fail
+/// use actix_web::web;
+/// use secure_api::caller::VerifiedCaller;
+/// use secure_api::route::{AuthenticatedRoute, Method};
+/// use secure_api_actix::{BearerToken, Routes};
+///
+/// struct Merchant;
+/// /// Implements none of this library's traits.
+/// struct NotAProfile;
+///
+/// async fn account(_caller: VerifiedCaller<Merchant>, _nothing: ()) -> &'static str {
+///     "account"
+/// }
+///
+/// fn account_route() -> AuthenticatedRoute<NotAProfile> {
+///     AuthenticatedRoute::new(Method::Get, "/account")
+/// }
+///
+/// fn routes(value: web::Data<NotAProfile>) -> Routes {
+///     Routes::new().authenticated(account_route(), BearerToken(value), account)
+/// }
+/// ```
+#[cfg(feature = "jwt")]
+mod with_the_jwt_feature {}
