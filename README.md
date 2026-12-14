@@ -384,6 +384,34 @@ request presents an API key in the header the profile names, and the key is
 checked with that profile. The route's type decides which profile is
 accepted.
 
+### Why the credential is a sealed trait
+
+The three `Routes` methods that run a check take any credential: a type that
+implements the adapter's trait `RequestCredential`. The trait names two
+types, the credential's profile and the identity of its callers, and the
+methods use both. With `ApiKeyHeader(merchant_keys)`, a credential of the
+profile `MerchantKeys`, the compiler requires:
+
+| Argument | Required type |
+|---|---|
+| The route | Declared for `MerchantKeys`, such as `AuthenticatedRoute<MerchantKeys>` |
+| The handler's first argument | A proof for `Merchant`, such as `VerifiedCaller<Merchant>` |
+
+So a merchant route cannot be added with an admin credential, and a handler
+cannot be handed a caller of another identity type. Both are compile errors.
+
+You write profiles only. `ApiKeyHeader<P>` is a credential for every `P` that
+implements `ApiKeyAuthProfile`, so one implementation in the adapter covers
+every API key profile. A new mechanism adds one wrapper type and one
+implementation, and the three `Routes` methods stay as they are.
+
+The trait is sealed: only the adapter's types can implement it. An
+implementation written by an application could name `MerchantKeys` as its
+profile and check requests with something else, and a route declared for
+`MerchantKeys` would accept it. The types would agree while the check did
+not. The cost is that a new way to present a credential needs a change in
+the adapter.
+
 `web::Data` is Actix Web's shared pointer. Build the profile and the storage
 once, with `web::Data::new(MerchantKeys { hasher, table })` and
 `web::Data::new(PaymentTable { payments })`, and hand the routes to the

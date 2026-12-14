@@ -7,6 +7,9 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+jwt = ["secure-api/jwt"]
+
 [dependencies]
 actix-web = { version = "4.11.0", default-features = false }
 secure-api = { path = "../secure-api" }
