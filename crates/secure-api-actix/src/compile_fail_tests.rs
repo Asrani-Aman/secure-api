@@ -12,9 +12,10 @@
 //!
 //! # `Routes::authenticated`: a value of another profile
 //!
-//! The route is declared for `MerchantKeys` and is given a value of
-//! `AdminKeys`. The two profiles share their storage type and their identity
-//! type. Expected: one `E0308` (mismatched types).
+//! The route is declared for `MerchantKeys` and is given a credential that
+//! holds a value of `AdminKeys`. The two profiles share their storage type
+//! and their identity type. Expected: one `E0271` (type mismatch: the
+//! credential's profile is `AdminKeys`, the route's is `MerchantKeys`).
 //!
 //! ```compile_fail
 //! use actix_web::web;
@@ -24,7 +25,7 @@
 //! };
 //! use secure_api::caller::VerifiedCaller;
 //! use secure_api::route::{AuthenticatedRoute, Method};
-//! use secure_api_actix::Routes;
+//! use secure_api_actix::{ApiKeyHeader, Routes};
 //!
 //! struct Merchant;
 //! struct KeyHasher;
@@ -82,20 +83,21 @@
 //! }
 //!
 //! fn routes(admin_keys: web::Data<AdminKeys>) -> Routes {
-//!     Routes::new().authenticated(account_route(), admin_keys, account)
+//!     Routes::new().authenticated(account_route(), ApiKeyHeader(admin_keys), account)
 //! }
 //! ```
 //!
 //! # `Routes::authenticated`: a type that is not a profile
 //!
-//! `NotAProfile` does not implement `ApiKeyAuthProfile`. Expected: only
-//! `E0277` (trait bound not satisfied).
+//! `NotAProfile` does not implement `ApiKeyAuthProfile`, so an `ApiKeyHeader`
+//! that holds it is not a credential. Expected: one `E0277` (the trait bound
+//! `NotAProfile: ApiKeyAuthProfile` is not satisfied).
 //!
 //! ```compile_fail
 //! use actix_web::web;
 //! use secure_api::caller::VerifiedCaller;
 //! use secure_api::route::{AuthenticatedRoute, Method};
-//! use secure_api_actix::Routes;
+//! use secure_api_actix::{ApiKeyHeader, Routes};
 //!
 //! struct Merchant;
 //! /// Implements none of this library's traits.
@@ -110,7 +112,7 @@
 //! }
 //!
 //! fn routes(value: web::Data<NotAProfile>) -> Routes {
-//!     Routes::new().authenticated(account_route(), value, account)
+//!     Routes::new().authenticated(account_route(), ApiKeyHeader(value), account)
 //! }
 //! ```
 //!
@@ -128,7 +130,7 @@
 //! };
 //! use secure_api::caller::VerifiedCaller;
 //! use secure_api::route::{AuthorizedRoute, Method};
-//! use secure_api_actix::Routes;
+//! use secure_api_actix::{ApiKeyHeader, Routes};
 //!
 //! #[derive(Clone)]
 //! enum Action {
@@ -182,14 +184,14 @@
 //! }
 //!
 //! fn routes(merchant_keys: web::Data<MerchantKeys>) -> Routes {
-//!     Routes::new().authenticated(account_route(), merchant_keys, account)
+//!     Routes::new().authenticated(account_route(), ApiKeyHeader(merchant_keys), account)
 //! }
 //! ```
 //!
 //! # `Routes::authorized`: a value of another profile
 //!
 //! The same fault as the first example, on a route that declares an action.
-//! Expected: one `E0308` (mismatched types).
+//! Expected: one `E0271` (type mismatch).
 //!
 //! ```compile_fail
 //! use actix_web::web;
@@ -199,7 +201,7 @@
 //!     UnverifiedApiKey,
 //! };
 //! use secure_api::route::{AuthorizedRoute, Method};
-//! use secure_api_actix::Routes;
+//! use secure_api_actix::{ApiKeyHeader, Routes};
 //!
 //! #[derive(Clone)]
 //! enum Action {
@@ -267,7 +269,7 @@
 //! }
 //!
 //! fn routes(admin_keys: web::Data<AdminKeys>) -> Routes {
-//!     Routes::new().authorized(account_route(), admin_keys, account)
+//!     Routes::new().authorized(account_route(), ApiKeyHeader(admin_keys), account)
 //! }
 //! ```
 //!
@@ -285,7 +287,7 @@
 //! };
 //! use secure_api::resource::ResourceStore;
 //! use secure_api::route::{AuthorizedResourceRoute, Method};
-//! use secure_api_actix::Routes;
+//! use secure_api_actix::{ApiKeyHeader, Routes};
 //!
 //! #[derive(Clone)]
 //! enum Action {
@@ -353,7 +355,7 @@
 //! }
 //!
 //! fn routes(merchant_keys: web::Data<MerchantKeys>) -> Routes {
-//!     Routes::new().authorized(account_route(), merchant_keys, account)
+//!     Routes::new().authorized(account_route(), ApiKeyHeader(merchant_keys), account)
 //! }
 //! ```
 //!
@@ -372,7 +374,7 @@
 //! };
 //! use secure_api::resource::ResourceStore;
 //! use secure_api::route::{AuthorizedResourceRoute, Method};
-//! use secure_api_actix::Routes;
+//! use secure_api_actix::{ApiKeyHeader, Routes};
 //!
 //! #[derive(Clone)]
 //! enum Action {
@@ -460,7 +462,12 @@
 //!     merchant_keys: web::Data<MerchantKeys>,
 //!     closed_accounts: web::Data<ClosedAccountTable>,
 //! ) -> Routes {
-//!     Routes::new().authorized_resource(account_route(), merchant_keys, closed_accounts, account)
+//!     Routes::new().authorized_resource(
+//!         account_route(),
+//!         ApiKeyHeader(merchant_keys),
+//!         closed_accounts,
+//!         account,
+//!     )
 //! }
 //! ```
 //!

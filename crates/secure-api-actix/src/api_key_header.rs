@@ -5,12 +5,11 @@ use actix_web::{web, HttpRequest};
 use secure_api::action::{AuthorizedCaller, CallerPermissions};
 use secure_api::api_key::{
     authenticate_api_key_request, authorize_api_key_request, ApiKeyAuthProfile,
+    ApiKeyAuthenticationError, ApiKeyAuthorizationError, ApiKeyVerificationError,
 };
 use secure_api::caller::VerifiedCaller;
 use secure_api::route::{AuthenticatedRoute, AuthorizedRoute};
 
-use crate::authenticated::authentication_status;
-use crate::authorized::authorization_status;
 use crate::credential::{sealed, RequestCredential};
 
 /// An API key, sent in the header that the profile `P` names.
@@ -64,16 +63,40 @@ impl<P: ApiKeyAuthProfile + 'static> RequestCredential for ApiKeyHeader<P> {
     }
 }
 
+/// The status code that answers a failed authentication.
+fn authentication_status<E>(error: &ApiKeyAuthenticationError<E>) -> StatusCode {
+    match error {
+        ApiKeyAuthenticationError::Verification(ApiKeyVerificationError::Store(_)) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+        ApiKeyAuthenticationError::MissingKey
+        | ApiKeyAuthenticationError::MalformedKey(_)
+        | ApiKeyAuthenticationError::Verification(
+            ApiKeyVerificationError::UnknownKey
+            | ApiKeyVerificationError::Revoked
+            | ApiKeyVerificationError::Expired,
+        ) => StatusCode::UNAUTHORIZED,
+    }
+}
+
+/// The status code that answers a failed authorization.
+fn authorization_status<E>(error: &ApiKeyAuthorizationError<E>) -> StatusCode {
+    match error {
+        ApiKeyAuthorizationError::Authentication(error) => authentication_status(error),
+        ApiKeyAuthorizationError::ActionDenied => StatusCode::FORBIDDEN,
+    }
+}
+
 /// The key header was sent more than once, or its value is not text.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct UnreadableKeyHeader;
+struct UnreadableKeyHeader;
 
 /// The text of the request's key header, or `None` when the request has no
 /// such header.
 ///
 /// A request that sends the header twice is refused. Choosing one of two
 /// keys would let the sender decide which one this service checks.
-pub(crate) fn presented_key<'r>(
+fn presented_key<'r>(
     request: &'r HttpRequest,
     header: &str,
 ) -> Result<Option<&'r str>, UnreadableKeyHeader> {
@@ -172,6 +195,39 @@ mod tests {
         assert_eq!(
             presented_key(&not_text, "api-key"),
             Err(UnreadableKeyHeader)
+        );
+    }
+
+    #[test]
+    fn a_failed_lookup_is_500_and_every_other_failure_is_401() {
+        let lookup_failed = ApiKeyAuthenticationError::Verification(
+            ApiKeyVerificationError::Store("database down"),
+        );
+        assert_eq!(
+            authentication_status(&lookup_failed),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+
+        let refused: [ApiKeyAuthenticationError<&str>; 4] = [
+            ApiKeyAuthenticationError::MissingKey,
+            ApiKeyAuthenticationError::Verification(ApiKeyVerificationError::UnknownKey),
+            ApiKeyAuthenticationError::Verification(ApiKeyVerificationError::Revoked),
+            ApiKeyAuthenticationError::Verification(ApiKeyVerificationError::Expired),
+        ];
+        for error in &refused {
+            assert_eq!(authentication_status(error), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[test]
+    fn a_failed_lookup_is_still_500() {
+        let lookup_failed =
+            ApiKeyAuthorizationError::Authentication(ApiKeyAuthenticationError::Verification(
+                ApiKeyVerificationError::Store("database down"),
+            ));
+        assert_eq!(
+            authorization_status(&lookup_failed),
+            StatusCode::INTERNAL_SERVER_ERROR
         );
     }
 }

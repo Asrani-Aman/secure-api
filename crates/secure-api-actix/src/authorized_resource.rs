@@ -7,12 +7,10 @@ use std::rc::Rc;
 use actix_web::http::StatusCode;
 use actix_web::{web, Error, FromRequest, HttpRequest, HttpResponse, Responder};
 use secure_api::action::{AuthorizedCaller, CallerPermissions};
-use secure_api::api_key::{authorize_api_key_request, ApiKeyAuthProfile};
 use secure_api::resource::{load_resource, ResourceAccessError, ResourceStore};
 use secure_api::route::AuthorizedResourceRoute;
 
-use crate::api_key_header::presented_key;
-use crate::authorized::authorization_status;
+use crate::credential::RequestCredential;
 use crate::routes::Routes;
 
 impl Routes {
@@ -20,12 +18,13 @@ impl Routes {
     /// handler. The resource is loaded for the caller before the handler
     /// runs.
     ///
-    /// On each request the key and the action are checked as in
-    /// [`Routes::authorized`], with the same answers. Then the resource's id
-    /// is read from the path as a `web::Path<S::Id>`, and the resource is
-    /// loaded from `store` with [`load_resource`], which also checks that it
-    /// belongs to the caller. Only then are the handler's own arguments read
-    /// and the handler called.
+    /// `credential` is as in [`Routes::authenticated`]. On each request the
+    /// credential and the action are checked as in [`Routes::authorized`],
+    /// with the same answers. Then the resource's id is read from the path
+    /// as a `web::Path<S::Id>`, and the resource is loaded from `store` with
+    /// [`load_resource`], which also checks that it belongs to the caller.
+    /// Only then are the handler's own arguments read and the handler
+    /// called.
     ///
     /// A resource that does not exist, one that belongs to someone else, and
     /// an id that cannot be read from the path are all answered
@@ -39,20 +38,21 @@ impl Routes {
     /// and that storage must be for the profile's identity type. Anything
     /// else is a compile error. A value of another storage has a test in
     /// `src/compile_fail_tests.rs`.
-    pub fn authorized_resource<P, A, S, F, Args, Fut, R>(
+    pub fn authorized_resource<C, A, S, F, Args, Fut, R>(
         self,
-        route: AuthorizedResourceRoute<P, A, S>,
-        profile: web::Data<P>,
+        route: AuthorizedResourceRoute<C::Profile, A, S>,
+        credential: C,
         store: web::Data<S>,
         handler: F,
     ) -> Self
     where
-        P: ApiKeyAuthProfile + 'static,
-        P::Identity: CallerPermissions<Action = A>,
+        C: RequestCredential,
+        C::Profile: 'static,
+        C::Identity: CallerPermissions<Action = A>,
         A: Clone + 'static,
-        S: ResourceStore<Identity = P::Identity> + 'static,
+        S: ResourceStore<Identity = C::Identity> + 'static,
         web::Path<S::Id>: FromRequest,
-        F: Fn(AuthorizedCaller<P::Identity, A>, S::Resource, Args) -> Fut + Clone + 'static,
+        F: Fn(AuthorizedCaller<C::Identity, A>, S::Resource, Args) -> Fut + Clone + 'static,
         Args: FromRequest,
         Fut: Future<Output = R>,
         R: Responder,
@@ -63,20 +63,15 @@ impl Routes {
 
         let checked = move |request: HttpRequest, payload: web::Payload| {
             let route = Rc::clone(&route);
-            let profile = profile.clone();
+            let credential = credential.clone();
             let store = store.clone();
             let handler = handler.clone();
 
             async move {
-                let Ok(presented) = presented_key(&request, P::HEADER) else {
-                    return Ok(HttpResponse::new(StatusCode::UNAUTHORIZED));
-                };
-                let checked_caller =
-                    authorize_api_key_request(route.authorization(), profile.get_ref(), presented)
-                        .await;
+                let checked_caller = credential.authorize(route.authorization(), &request).await;
                 let caller = match checked_caller {
                     Ok(caller) => caller,
-                    Err(error) => return Ok(HttpResponse::new(authorization_status(&error))),
+                    Err(status) => return Ok(HttpResponse::new(status)),
                 };
 
                 let mut payload = payload.into_inner();
@@ -117,6 +112,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{Action, Merchant, MerchantKeys};
+    use crate::ApiKeyHeader;
 
     type Caller = AuthorizedCaller<Merchant, Action>;
 
@@ -186,11 +182,16 @@ mod tests {
         Routes::new()
             .authorized_resource(
                 read_account_route(),
-                keys.clone(),
+                ApiKeyHeader(keys.clone()),
                 accounts.clone(),
                 read_account,
             )
-            .authorized_resource(close_account_route(), keys, accounts, close_account)
+            .authorized_resource(
+                close_account_route(),
+                ApiKeyHeader(keys),
+                accounts,
+                close_account,
+            )
             .register(config);
     }
 

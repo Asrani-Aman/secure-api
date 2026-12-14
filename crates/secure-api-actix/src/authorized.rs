@@ -3,45 +3,44 @@
 use std::future::Future;
 use std::rc::Rc;
 
-use actix_web::http::StatusCode;
 use actix_web::{web, Error, FromRequest, HttpRequest, HttpResponse, Responder};
 use secure_api::action::{AuthorizedCaller, CallerPermissions};
-use secure_api::api_key::{authorize_api_key_request, ApiKeyAuthProfile, ApiKeyAuthorizationError};
 use secure_api::route::AuthorizedRoute;
 
-use crate::api_key_header::presented_key;
-use crate::authenticated::authentication_status;
+use crate::credential::RequestCredential;
 use crate::routes::Routes;
 
 impl Routes {
-    /// Adds a route that requires a valid API key whose caller may perform
+    /// Adds a route that requires a valid credential whose caller may perform
     /// the route's action, together with its handler.
     ///
-    /// On each request the key is read from the profile's header and checked
-    /// with `profile`, and then the caller's identity is asked whether it
-    /// permits the route's action. Only when both checks pass are the
-    /// handler's own arguments read from the request and the handler called.
-    /// A request without a valid key is answered `401 Unauthorized`, a valid
-    /// key whose caller may not perform the action `403 Forbidden`, and a
-    /// failed key lookup `500`. The answer has no body.
+    /// `credential` is as in [`Routes::authenticated`]. On each request the
+    /// credential is read and checked, and then the caller's identity is
+    /// asked whether it permits the route's action. Only when both checks
+    /// pass are the handler's own arguments read from the request and the
+    /// handler called. A request without a valid credential is answered
+    /// `401 Unauthorized`, a valid credential whose caller may not perform
+    /// the action `403 Forbidden`, and a failed lookup `500`. The answer has
+    /// no body.
     ///
     /// The handler takes the proof of the checks first, then one Actix
     /// extractor. Use `()` for none and a tuple for several.
     ///
-    /// `profile` must be a value of the profile that the route's type names.
-    /// Any other value is a compile error. The rule has a test in
-    /// `src/compile_fail_tests.rs`.
-    pub fn authorized<P, A, F, Args, Fut, R>(
+    /// `credential` must hold a value of the profile that the route's type
+    /// names. Any other credential is a compile error. The rule has a test
+    /// in `src/compile_fail_tests.rs`.
+    pub fn authorized<C, A, F, Args, Fut, R>(
         self,
-        route: AuthorizedRoute<P, A>,
-        profile: web::Data<P>,
+        route: AuthorizedRoute<C::Profile, A>,
+        credential: C,
         handler: F,
     ) -> Self
     where
-        P: ApiKeyAuthProfile + 'static,
-        P::Identity: CallerPermissions<Action = A>,
+        C: RequestCredential,
+        C::Profile: 'static,
+        C::Identity: CallerPermissions<Action = A>,
         A: Clone + 'static,
-        F: Fn(AuthorizedCaller<P::Identity, A>, Args) -> Fut + Clone + 'static,
+        F: Fn(AuthorizedCaller<C::Identity, A>, Args) -> Fut + Clone + 'static,
         Args: FromRequest,
         Fut: Future<Output = R>,
         R: Responder,
@@ -52,18 +51,13 @@ impl Routes {
 
         let checked = move |request: HttpRequest, payload: web::Payload| {
             let route = Rc::clone(&route);
-            let profile = profile.clone();
+            let credential = credential.clone();
             let handler = handler.clone();
 
             async move {
-                let Ok(presented) = presented_key(&request, P::HEADER) else {
-                    return Ok(HttpResponse::new(StatusCode::UNAUTHORIZED));
-                };
-                let checked_caller =
-                    authorize_api_key_request(&route, profile.get_ref(), presented).await;
-                let caller = match checked_caller {
+                let caller = match credential.authorize(&route, &request).await {
                     Ok(caller) => caller,
-                    Err(error) => return Ok(HttpResponse::new(authorization_status(&error))),
+                    Err(status) => return Ok(HttpResponse::new(status)),
                 };
 
                 let mut payload = payload.into_inner();
@@ -80,22 +74,15 @@ impl Routes {
     }
 }
 
-/// The status code that answers a failed authorization.
-pub(crate) fn authorization_status<E>(error: &ApiKeyAuthorizationError<E>) -> StatusCode {
-    match error {
-        ApiKeyAuthorizationError::Authentication(error) => authentication_status(error),
-        ApiKeyAuthorizationError::ActionDenied => StatusCode::FORBIDDEN,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use actix_web::http::StatusCode;
     use actix_web::{test, App};
-    use secure_api::api_key::{ApiKeyAuthenticationError, ApiKeyVerificationError};
     use secure_api::route::Method;
 
     use super::*;
     use crate::test_support::{Action, Merchant, MerchantKeys};
+    use crate::ApiKeyHeader;
 
     type Caller = AuthorizedCaller<Merchant, Action>;
 
@@ -119,8 +106,12 @@ mod tests {
         let keys = web::Data::new(MerchantKeys::new());
 
         Routes::new()
-            .authorized(read_account_route(), keys.clone(), read_account)
-            .authorized(close_account_route(), keys, close_account)
+            .authorized(
+                read_account_route(),
+                ApiKeyHeader(keys.clone()),
+                read_account,
+            )
+            .authorized(close_account_route(), ApiKeyHeader(keys), close_account)
             .register(config);
     }
 
@@ -159,17 +150,5 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             }
         });
-    }
-
-    #[test]
-    fn a_failed_lookup_is_still_500() {
-        let lookup_failed =
-            ApiKeyAuthorizationError::Authentication(ApiKeyAuthenticationError::Verification(
-                ApiKeyVerificationError::Store("database down"),
-            ));
-        assert_eq!(
-            authorization_status(&lookup_failed),
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
     }
 }

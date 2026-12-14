@@ -5,6 +5,11 @@
 //! method and the path come from the declaration, so a handler is served
 //! exactly where its policy says. For a route that needs a credential, the
 //! check runs before the handler.
+//!
+//! A route that needs a credential is added together with a
+//! [`RequestCredential`]: a value that says how a request presents the
+//! credential and holds the profile it is checked with. [`ApiKeyHeader`] is
+//! the one for API keys.
 
 mod api_key_header;
 mod authenticated;

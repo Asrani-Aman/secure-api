@@ -332,7 +332,7 @@ none, a tuple for several).
 use actix_web::{web, App};
 use secure_api::action::AuthorizedCaller;
 use secure_api::route::{PublicRoute, PublicRouteKind};
-use secure_api_actix::Routes;
+use secure_api_actix::{ApiKeyHeader, Routes};
 
 async fn health() -> &'static str {
     "ok"
@@ -366,18 +366,23 @@ fn routes(merchant_keys: web::Data<MerchantKeys>, payments: web::Data<PaymentTab
         .public(health_route(), health)
         .authorized_resource(
             read_payment_route(),
-            merchant_keys.clone(),
+            ApiKeyHeader(merchant_keys.clone()),
             payments.clone(),
             read_payment,
         )
         .authorized_resource(
             refund_payment_route(),
-            merchant_keys,
+            ApiKeyHeader(merchant_keys),
             payments,
             refund_payment,
         )
 }
 ```
+
+`ApiKeyHeader(merchant_keys)` is the credential the route asks for: the
+request presents an API key in the header the profile names, and the key is
+checked with that profile. The route's type decides which profile is
+accepted.
 
 `web::Data` is Actix Web's shared pointer. Build the profile and the storage
 once, with `web::Data::new(MerchantKeys { hasher, table })` and
@@ -406,8 +411,8 @@ before the key and the action have been checked, and the handler's own
 arguments are not read before all three checks have passed.
 
 A route with no stored resource is added with
-`Routes::authorized(route, merchant_keys, handler)`. Its handler takes the
-proof and one extractor.
+`Routes::authorized(route, ApiKeyHeader(merchant_keys), handler)`. Its
+handler takes the proof and one extractor.
 
 > [!NOTE]
 > The id type must match the path's parameters. For one parameter use a
@@ -428,11 +433,12 @@ Each line below is a compile error, not a run-time failure.
 | Sending an `AuthenticatedRoute` or a `PublicRoute` through the authorization check | They declare no action to check |
 | A public route with a made-up kind | The kinds are a fixed list |
 | A profile whose store returns a different identity type | The trait requires the two to agree |
-| Adding a route to `Routes` with a value of a different profile | The route's type and the value's type must match |
-| Adding a route to `Routes` whose profile type is not a profile | Every method that takes a profile requires `ApiKeyAuthProfile` |
+| Adding a route to `Routes` with a credential of a different profile | The route's profile and the credential's profile must match |
+| Adding a route to `Routes` whose profile type is not a profile | `ApiKeyHeader` is a credential only when it holds an `ApiKeyAuthProfile` |
 | Adding an `AuthorizedRoute` with `Routes::authenticated` | That would serve it without its action check |
 | Adding an `AuthorizedResourceRoute` with `Routes::authorized` | That would serve it without its resource check |
 | Adding an `AuthorizedResourceRoute` with a value of a different storage | The route's type and the value's type must match |
+| Writing your own `RequestCredential` | The trait is sealed: only the adapter's types implement it |
 | A key record with no `status` | Every field of the record is required |
 
 All but the last are pinned by `compile_fail` tests in this repository. The
@@ -519,7 +525,8 @@ crates/secure-api-actix/  the Actix Web adapter
   src/authorized.rs     Routes::authorized
   src/authorized_resource.rs  Routes::authorized_resource
   src/compile_fail_tests.rs  no code: tests for what must not compile
-  src/api_key_header.rs reads the key header of a request
+  src/credential.rs   RequestCredential: how a request presents a credential
+  src/api_key_header.rs ApiKeyHeader: reads the key header of a request and checks the key
   src/method.rs       core Method to Actix Method
 docs/PLAN.md        goal, decisions, progress, next steps
 ```

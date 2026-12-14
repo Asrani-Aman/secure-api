@@ -120,9 +120,9 @@ Hyperswitch routes starts only after that (owner's decision).
 | 24e-4 | `src/jwt/compile_fail_tests.rs`: five `compile_fail` tests for the token profile and request checks. Decisions are in "Step 24: signed tokens" | Done |
 | 24f-1 | Study turn for tokens in the adapter: where the token is read, and one shape for every mechanism. Findings and the proposed shape are in "Step 24f: the adapter and a second mechanism". Nothing added to the repository | Done |
 | 24f-2a | Adapter: sealed trait `RequestCredential` and the `ApiKeyHeader` wrapper, with tests. Nothing uses them yet | Done |
-| 24f-2b | Adapter: the three `Routes` methods take a credential (`ApiKeyHeader(keys)`) in place of a bare profile. Update the six `compile_fail` tests (read each real error), the docs and the README. Move the two status functions next to `ApiKeyHeader` | Next |
-| 24f-2c | Adapter: one shared wrapper in place of the three copies | Planned |
-| 24f-3 | Adapter: `BearerToken` wrapper behind a `jwt` feature of the adapter crate; token read from `Authorization: Bearer` | Planned |
+| 24f-2b | Adapter: the three `Routes` methods take a credential (`ApiKeyHeader(keys)`) in place of a bare profile. The two status functions moved next to `ApiKeyHeader`, and everything in `api_key_header.rs` but `ApiKeyHeader` is private. The six route `compile_fail` tests re-read on stable and 1.88: a credential of another profile is now `E0271` (was `E0308`); the other four codes are unchanged. README updated and its code rebuilt and run | Done |
+| 24f-2c | Adapter: one shared wrapper in place of the three copies. Proposed to move into step 31: since 24f-2b a new mechanism adds no copy of the three method bodies, so this is tidying only | Proposed: with 31 |
+| 24f-3 | Adapter: `BearerToken` wrapper behind a `jwt` feature of the adapter crate; token read from `Authorization: Bearer` | Next |
 | 24f-4 | Token from a cookie. Needs the `cookies` feature of `actix-web` (adds the `cookie` crate). Only when an adopter needs it | Planned |
 | 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
@@ -761,12 +761,12 @@ crates/secure-api-actix/src/lib.rs      module list and re-exports only
 crates/secure-api-actix/src/method.rs   actix_method: core Method to Actix Method (private)
 crates/secure-api-actix/src/routes.rs   Routes: new, add (private), register
 crates/secure-api-actix/src/public.rs   Routes::public
-crates/secure-api-actix/src/authenticated.rs  Routes::authenticated; authentication_status (private)
-crates/secure-api-actix/src/authorized.rs     Routes::authorized; authorization_status (crate-private)
+crates/secure-api-actix/src/authenticated.rs  Routes::authenticated
+crates/secure-api-actix/src/authorized.rs     Routes::authorized
 crates/secure-api-actix/src/authorized_resource.rs  Routes::authorized_resource; resource_status (private)
-crates/secure-api-actix/src/compile_fail_tests.rs  no code: compile_fail doc tests for the three methods that check a key
+crates/secure-api-actix/src/compile_fail_tests.rs  no code: compile_fail doc tests for the three methods that take a credential, and for the sealed trait
 crates/secure-api-actix/src/credential.rs     RequestCredential (sealed): Profile, Identity, authenticate, authorize
-crates/secure-api-actix/src/api_key_header.rs ApiKeyHeader<P> (implements RequestCredential); presented_key (private): one text header, or refused
+crates/secure-api-actix/src/api_key_header.rs ApiKeyHeader<P> (implements RequestCredential); private: presented_key (one text header, or refused), authentication_status, authorization_status
 crates/secure-api-actix/src/test_support.rs   stand-ins for this crate's unit tests
 ```
 
