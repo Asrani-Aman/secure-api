@@ -11,10 +11,13 @@ mod authenticated;
 mod authorized;
 mod authorized_resource;
 mod compile_fail_tests;
+mod credential;
 mod method;
 mod public;
 mod routes;
 #[cfg(test)]
 mod test_support;
 
+pub use api_key_header::ApiKeyHeader;
+pub use credential::RequestCredential;
 pub use routes::Routes;

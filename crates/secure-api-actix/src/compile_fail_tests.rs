@@ -1,11 +1,12 @@
-//! Tests for what must not compile when routes are added to `Routes`.
+//! Tests for what must not compile in an application that uses this crate.
 //!
 //! This module holds no code. Each example below is a doc test marked
 //! `compile_fail`: `cargo test` fails if the example starts to compile.
 //!
 //! Each example repeats its setup, because a doc test is built as a separate
 //! program that sees only this crate's public items. Every example has one
-//! fault, in the last line of `routes`. A `compile_fail` test passes on any
+//! fault. Where an example has a `routes` function, the fault is that
+//! function's last line. A `compile_fail` test passes on any
 //! compile error, so after changing an example, build it in a scratch crate
 //! and read the real error. The error to expect is named above each example.
 //!
@@ -460,5 +461,58 @@
 //!     closed_accounts: web::Data<ClosedAccountTable>,
 //! ) -> Routes {
 //!     Routes::new().authorized_resource(account_route(), merchant_keys, closed_accounts, account)
+//! }
+//! ```
+//!
+//! # `RequestCredential`: an implementation written by the application
+//!
+//! The trait is sealed, so only this crate's types implement it. The fault
+//! is the `impl` itself. Expected: one `E0277` (the trait bound
+//! `OwnCredential: Sealed` is not satisfied).
+//!
+//! ```compile_fail
+//! use actix_web::http::StatusCode;
+//! use actix_web::HttpRequest;
+//! use secure_api::action::{AuthorizedCaller, CallerPermissions};
+//! use secure_api::caller::VerifiedCaller;
+//! use secure_api::route::{AuthenticatedRoute, AuthorizedRoute};
+//! use secure_api_actix::RequestCredential;
+//!
+//! struct Action;
+//! struct Merchant;
+//! impl CallerPermissions for Merchant {
+//!     type Action = Action;
+//!     fn permits(&self, _action: &Action) -> bool {
+//!         true
+//!     }
+//! }
+//! struct MerchantKeys;
+//!
+//! #[derive(Clone)]
+//! struct OwnCredential;
+//!
+//! impl RequestCredential for OwnCredential {
+//!     type Profile = MerchantKeys;
+//!     type Identity = Merchant;
+//!
+//!     async fn authenticate(
+//!         &self,
+//!         _route: &AuthenticatedRoute<MerchantKeys>,
+//!         _request: &HttpRequest,
+//!     ) -> Result<VerifiedCaller<Merchant>, StatusCode> {
+//!         Err(StatusCode::UNAUTHORIZED)
+//!     }
+//!
+//!     async fn authorize<A>(
+//!         &self,
+//!         _route: &AuthorizedRoute<MerchantKeys, A>,
+//!         _request: &HttpRequest,
+//!     ) -> Result<AuthorizedCaller<Merchant, A>, StatusCode>
+//!     where
+//!         Merchant: CallerPermissions<Action = A>,
+//!         A: Clone,
+//!     {
+//!         Err(StatusCode::UNAUTHORIZED)
+//!     }
 //! }
 //! ```

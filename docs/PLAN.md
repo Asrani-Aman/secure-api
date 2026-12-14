@@ -80,7 +80,7 @@ for API keys. Every row but the last is in the core crate:
 
 Tests, core: 75 unit + 23 doc with all features (stable and 1.88); 42 unit +
 16 doc without features. Sixteen of the doc tests (eleven without features) are `compile_fail` tests
-that pin the compile-time guarantees. Adapter: 14 unit + 7 doc; six of the doc tests are `compile_fail` tests.
+that pin the compile-time guarantees. Adapter: 16 unit + 8 doc; seven of the doc tests are `compile_fail` tests.
 
 ## Next steps
 
@@ -118,7 +118,12 @@ Hyperswitch routes starts only after that (owner's decision).
 | 24e-2 | Expiry leeway made a setting of the key: `JwtVerificationKey::with_expiry_leeway`, 0 by default, at most 300 seconds, `JwtKeyError::LeewayTooLong`. `serde` with `derive` added as a dev-dependency for a doc example on `JwtCallerStore` | Done |
 | 24e-3 | Token profile trait `JwtAuthProfile` in `src/jwt/profile.rs`; `authenticate_jwt_request` with `JwtAuthenticationError` in `src/jwt/authenticate.rs`; `authorize_jwt_request` with `JwtAuthorizationError` in `src/jwt/authorize.rs`; shared test stand-ins in `src/jwt/test_support.rs`. Decisions are in "Step 24: signed tokens" | Done |
 | 24e-4 | `src/jwt/compile_fail_tests.rs`: five `compile_fail` tests for the token profile and request checks. Decisions are in "Step 24: signed tokens" | Done |
-| 24f | Adapter: the three methods accept a token profile as well. Decide the shared shape here and remove the wrapper that is repeated in three methods | Next |
+| 24f-1 | Study turn for tokens in the adapter: where the token is read, and one shape for every mechanism. Findings and the proposed shape are in "Step 24f: the adapter and a second mechanism". Nothing added to the repository | Done |
+| 24f-2a | Adapter: sealed trait `RequestCredential` and the `ApiKeyHeader` wrapper, with tests. Nothing uses them yet | Done |
+| 24f-2b | Adapter: the three `Routes` methods take a credential (`ApiKeyHeader(keys)`) in place of a bare profile. Update the six `compile_fail` tests (read each real error), the docs and the README. Move the two status functions next to `ApiKeyHeader` | Next |
+| 24f-2c | Adapter: one shared wrapper in place of the three copies | Planned |
+| 24f-3 | Adapter: `BearerToken` wrapper behind a `jwt` feature of the adapter crate; token read from `Authorization: Bearer` | Planned |
+| 24f-4 | Token from a cookie. Needs the `cookies` feature of `actix-web` (adds the `cookie` crate). Only when an adopter needs it | Planned |
 | 24g | A route that accepts an API key or a token, and the exactly-one-credential rule | Planned |
 | 25 | HMAC request signature; the adapter captures the body | Planned |
 | 26 | Encrypted token (JWE around a JWS) | Planned |
@@ -563,9 +568,76 @@ minimum Rust of 1.88 (2026-12-11). The options compared:
 - Reading the token out of `Authorization: Bearer ...` or a cookie is the
   adapter's job (step 24f). Hyperswitch strips the exact prefix `Bearer `
   and does not trim (`services/authentication.rs:6402`).
-- Two blanket impls of one trait (`impl<P: ApiKeyAuthProfile> T for P` and
-  `impl<P: TokenProfile> T for P`) are rejected (E0119, stable and 1.85). A
-  shared shape for step 24f needs another route: decide there.
+
+
+## Step 24f: the adapter and a second mechanism (study of 2026-12-13)
+
+Verified in a scratch crate (`shape24f`, stable and 1.88, Actix Web
+4.12.1), RFC 6750, RFC 9110 and the Hyperswitch clone.
+
+- **The problem.** The adapter's three methods require
+  `P: ApiKeyAuthProfile` and read `P::HEADER`. A token profile cannot be
+  passed to them. A method per mechanism would be three new methods for
+  every mechanism, each a copy of the same 30-line wrapper.
+- **One trait for both profile traits is not possible directly:** two
+  blanket impls (`impl<P: ApiKeyAuthProfile> T for P` and
+  `impl<P: JwtAuthProfile> T for P`) are rejected (E0119).
+- **Proposed shape: the registration call names how the credential is
+  presented.** `routes.authenticated(route, ApiKeyHeader(keys), handler)`
+  and `routes.authenticated(route, BearerToken(tokens), handler)`. The two
+  wrappers are adapter types that implement one adapter trait,
+  `RequestCredential` (`type Profile`, `type Identity`, and methods that
+  turn a request into a checked caller or a status code). The
+  route declarations and the core crate do not change. Where the
+  credential sits in a request is an adapter matter, so it is named in
+  the adapter. A cookie later is a third wrapper.
+  - Checked in the prototype: both mechanisms through one `authenticated`
+    and one `authorized`; a wrapper of another profile, a token profile
+    in `ApiKeyHeader`, and an `AuthorizedRoute` given to `authenticated`
+    do not compile; 401, 403 and 200 as for API keys.
+  - The trait must be sealed (a private supertrait), so only the adapter
+    implements it. Left open, an application type can declare
+    `Profile = PartnerTokens` and check with the user profile, and it
+    compiles. Sealing checked from a second crate: E0277, and E0603 for
+    the private module (stable and 1.88, no clippy warning).
+  - The application implements no new trait: it writes profiles only.
+  - Also compiles, with no new trait: a method per mechanism
+    (`authenticated_api_key`, `authenticated_jwt`) over one private helper
+    that takes the authentication step as a closure. Cost: three public
+    methods per mechanism and per place a credential can sit.
+  - **Decided by the user: the trait.** A new mechanism must be easy to
+    add.
+  - **The trait has two methods, `authenticate` and `authorize`, and each
+    calls the core's request check for its mechanism.** The adapter stays
+    thin and the order of the checks stays in the core, which is where it
+    is tested. Tried in a scratch copy of the repository: the three
+    methods switched to the trait and the 14 existing adapter tests passed
+    unchanged (stable and 1.88). Not chosen: one `authenticate` method with
+    the adapter calling `authorize_action` itself, which would leave the
+    core's request checks unused by the adapter.
+  - Cost: the API key call changes from `keys` to `ApiKeyHeader(keys)`,
+    and the wrong-profile error becomes E0271 or E0277 in place of E0308.
+  - Not chosen: a method per mechanism (grows by three per mechanism);
+    wrappers in the route's type (`AuthenticatedRoute<ApiKey<P>>`, every
+    declaration gets longer); a method on the profile that the
+    application writes (the profile would stop being a description only).
+- **Where the token is read: `Authorization: Bearer <token>` first.**
+  RFC 6750 section 2.1: `credentials = "Bearer" 1*SP b64token`, and a
+  server MUST support this method. RFC 9110 section 11.1: the scheme name
+  is case-insensitive. Proposed rule: the header sent once; scheme
+  `Bearer` in any letter case; one or more spaces; the rest is the token
+  and goes to `UnverifiedJwt::parse`, which refuses a trailing space. No
+  header, another scheme, or the header sent twice: 401.
+- Hyperswitch (`services/authentication.rs:4992`, `parse_jwt_payload`):
+  the token comes from `Authorization` with the exact prefix `Bearer `, or
+  from the cookie `login_token` when `force_cookies` is true. Every
+  shipped config has `force_cookies = false`.
+- `HttpRequest::cookie` exists only with the `cookies` feature of
+  `actix-web` (off in our build), which adds the `cookie` crate. Cookies
+  are their own later step.
+- The adapter needs its own `jwt` feature that turns on `secure-api/jwt`.
+  How its tests get a signed token (a dev-dependency or a fixed token) is
+  decided in 24f-3.
 
 ## Known limits and open questions
 
@@ -693,7 +765,8 @@ crates/secure-api-actix/src/authenticated.rs  Routes::authenticated; authenticat
 crates/secure-api-actix/src/authorized.rs     Routes::authorized; authorization_status (crate-private)
 crates/secure-api-actix/src/authorized_resource.rs  Routes::authorized_resource; resource_status (private)
 crates/secure-api-actix/src/compile_fail_tests.rs  no code: compile_fail doc tests for the three methods that check a key
-crates/secure-api-actix/src/api_key_header.rs presented_key (private): one text header, or refused
+crates/secure-api-actix/src/credential.rs     RequestCredential (sealed): Profile, Identity, authenticate, authorize
+crates/secure-api-actix/src/api_key_header.rs ApiKeyHeader<P> (implements RequestCredential); presented_key (private): one text header, or refused
 crates/secure-api-actix/src/test_support.rs   stand-ins for this crate's unit tests
 ```
 
